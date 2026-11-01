@@ -13,8 +13,9 @@
       "display_name": "客人",
       "greet_action": "default",
       "switch_action": "default",
+      "click_action": "angry",
       "greet_lines": ["你好呀"],
-      "click_lines": []
+      "click_lines": ["别戳我", "哎呀"]
     }
   },
   "fallback_identity": "unknown"

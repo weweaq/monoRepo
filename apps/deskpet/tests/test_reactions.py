@@ -74,3 +74,11 @@ def test_hourly_cap(tmp_path: Path):
 def test_empty_pool_returns_none(tmp_path: Path):
     book = _book(tmp_path, cooldown_ms=0)
     assert book.take_line("unknown", "click", 0) is None
+
+
+def test_shipped_example_gives_fallback_identity_a_click_reaction():
+    example = Path(__file__).resolve().parents[1] / "config" / "reactions.example.json"
+    book = load_reactions(example, policy=BubblePolicy(cooldown_ms=0), rng=random.Random(0))
+    reaction = book.resolve(None)
+    assert reaction.click_action != "default"
+    assert reaction.click_lines
