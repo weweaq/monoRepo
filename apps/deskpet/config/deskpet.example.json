@@ -1,0 +1,17 @@
+{
+  "character": {
+    "pack_dir": "D:/AAAmyPrj/github/DyberPet-main/DyberPet-main/res/role/Kitty",
+    "scale": 1.0
+  },
+  "window": { "anchor": "bottom_right", "margin": [48, 48], "always_on_top": true },
+  "perception": {
+    "kind": "null",
+    "endpoint": "http://127.0.0.1:8124/observe",
+    "poll_seconds": 5,
+    "absent_after_seconds": 60,
+    "stable_polls": 2,
+    "timeout_seconds": 2
+  },
+  "bubble": { "duration_seconds": 6, "cooldown_seconds": 120, "max_per_hour": 8 },
+  "reactions": "reactions.json"
+}

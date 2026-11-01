@@ -57,3 +57,7 @@ docs/sre/
 
 # DSH 会话附件（用户发来的图片等，落在工作区名下但非源码）
 .dsh-im/
+
+# deskpet 本地配置（含本机绝对路径）
+apps/deskpet/config/deskpet.json
+apps/deskpet/config/reactions.json

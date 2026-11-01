@@ -1,0 +1,21 @@
+{
+  "identities": {
+    "me": {
+      "display_name": "主人",
+      "greet_action": "default",
+      "switch_action": "angry",
+      "click_action": "angry",
+      "greet_lines": ["你回来了", "刚看到你"],
+      "switch_lines": ["又见面了"],
+      "click_lines": ["别戳我"]
+    },
+    "unknown": {
+      "display_name": "客人",
+      "greet_action": "default",
+      "switch_action": "default",
+      "greet_lines": ["你好呀"],
+      "click_lines": []
+    }
+  },
+  "fallback_identity": "unknown"
+}
