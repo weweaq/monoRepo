@@ -87,10 +87,46 @@ def load_config(path: str | Path) -> AppConfig:
     )
 
 
+def _window_rect_left(window: PetWindow) -> int | None:
+    """读取窗口物理左上角 x（仅 Windows）。"""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        rect = wintypes.RECT()
+        ctypes.windll.user32.GetWindowRect(int(window.winId()), ctypes.byref(rect))
+        return int(rect.left)
+    except Exception:
+        return None
+
+
+def _placement_scale(window: PetWindow) -> float:
+    """Qt 逻辑坐标 → 物理像素的倍率。
+
+    Windows 高 DPI 下 move() 传入的逻辑坐标会被系统按缩放比放大，
+    而 QScreen.geometry() 在部分环境返回的是物理尺寸；用 1 像素探针
+    实测倍率，避免右下角定位被推到屏幕外。
+    """
+    window.move(100, 100)
+    left = _window_rect_left(window)
+    if left is None or left <= 0:
+        return 1.0
+    ratio = left / 100.0
+    return ratio if ratio > 0 else 1.0
+
+
 def _place_window(window: PetWindow, cfg: AppConfig) -> None:
     screen = QApplication.primaryScreen().availableGeometry()
+    scale = _placement_scale(window)
+    logical_w = screen.width() / scale
+    logical_h = screen.height() / scale
     margin_x, margin_y = cfg.margin
-    window.move(screen.right() - window.width() - margin_x, screen.bottom() - window.height() - margin_y)
+    window.move(
+        int(logical_w) - window.width() - margin_x,
+        int(logical_h) - window.height() - margin_y,
+    )
 
 
 def run(config_path: str | Path) -> int:
