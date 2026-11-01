@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QLabel, QWidget
 from ..character import CharacterPack
 
 _DRAG_THRESHOLD_PX = 4
+_MIN_HOLD_MS = 600
 
 
 class PetWindow(QWidget):
@@ -47,7 +48,10 @@ class PetWindow(QWidget):
         self._frames = animator.sequence()
         self._index = 0
         self._render()
-        self._timer.start(animator.refresh_ms)
+        # 单帧动作（angry/fall 等）按 refresh_ms 播完只有 100ms，肉眼看不出反应，
+        # 因此给单帧动作一个最小停留时长。
+        interval = max(animator.refresh_ms, _MIN_HOLD_MS) if len(self._frames) == 1 else animator.refresh_ms
+        self._timer.start(interval)
 
     def _render(self) -> None:
         if not self._frames:
