@@ -16,7 +16,7 @@ tools/scripts/check.ps1               # 一键质量门禁（R7）
 
 ### 仓内成员
 
-**apps/**（dev-console、withlanggraph、checkself、mermaid-viewer 已迁入；其余计划迁入，阶段划分见指导第 7 章）
+**apps/**（dev-console、withlanggraph、checkself、mermaid-viewer 已迁入；deskpet 为仓内新建；其余计划迁入，阶段划分见指导第 7 章）
 
 | 应用 | 来源项目 | 阶段 | 说明 |
 |---|---|---|---|
@@ -24,6 +24,7 @@ tools/scripts/check.ps1               # 一键质量门禁（R7）
 | **withlanggraph** | WithLangGraph | ✅ 已迁入（2026-09-05） | gacore / langTrack 数据管线（包名 `gacore`），subtree 保留完整历史，936 用例门禁全绿 |
 | **checkself** | checkSelf | ✅ 已迁入（2026-09-05） | 个人画像系统（包名 `profile`，因与标准库同名接为虚拟成员），subtree 保留历史 |
 | **mermaid-viewer** | tools/mermaid-viewer | ✅ 已迁入（2026-09-12） | `.mmd` 查看 + 评审工具（纯标准库，端口 8123），由 `tools/` 升级为标准 app |
+| **deskpet** | 仓内新建 | ✅ MVP 落地（2026-11-01） | Windows 桌面宠物（PySide6-Essentials），读 DyberPet 角色包，Companion 身体层；不写库、不调 LLM |
 | generic-agent | GenericAgent | Phase 3 | Agent 框架，前端矩阵最广 |
 | claw1 | claw1 | Phase 3 | Agent 项目（ruff + mypy） |
 | claw0 | claw0 | Phase 3 | 教学 agent gateway |
@@ -58,7 +59,7 @@ mono/
 ├── README.md               # 本文件：项目地图
 ├── pyproject.toml          # workspace 定义 + ruff/pytest 统一配置
 ├── uv.lock                 # 全仓唯一锁文件
-├── apps/                   # 应用（已迁入 4 个，其余待迁入）
+├── apps/                   # 应用（已迁入 4 个 + deskpet 新建，其余待迁入）
 ├── packages/               # 共享包（待晋升）
 ├── tools/scripts/          # 仓库级脚本（纯 ASCII）
 ├── docs/

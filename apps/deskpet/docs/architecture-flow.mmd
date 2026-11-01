@@ -1,0 +1,81 @@
+%% deskpet 应用架构图（单一真源，节点可回溯源码符号）
+%% 数据流：感知输入 → 纯逻辑状态机 → 渲染输出；用户交互反向进入状态机
+
+flowchart LR
+    subgraph Entry["入口 apps/deskpet/src/deskpet"]
+        MAIN["__main__.main (--config)"]
+        APP["app.run"]
+        CFG["app.load_config → AppConfig"]
+        PLACE["app._place_window / _placement_scale"]
+    end
+
+    subgraph Ports["端口契约 deskpet/ports.py"]
+        PE["PresenceEvent(present, identity, confidence, ts_ms, faces)"]
+        PP["PerceptionSource.poll"]
+        CP["ContextProvider.snapshot"]
+        SP["SpeechSource.line_for (V2 预留)"]
+    end
+
+    subgraph Adapters["感知适配器 deskpet/adapters"]
+        NP["null_perception.NullPerception.poll 恒定有人/unknown"]
+        HP["http_perception.HttpPerception.poll 去抖 stable_polls"]
+        NC["null_context.NullContext.snapshot 返回 {}"]
+    end
+
+    subgraph Core["纯逻辑内核（不依赖 Qt）"]
+        CHAR["character.load_pack → CharacterPack/Action/Animator"]
+        REACT["reactions.ReactionBook.resolve / take_line"]
+        SM["state.StateMachine.handle_presence / handle_click / handle_drag_* / handle_action_finished"]
+        DEC["state.Decision(state, action, bubble)"]
+    end
+
+    subgraph UI["Qt 渲染层 deskpet/ui"]
+        PET["pet_window.PetWindow.play / _advance / mouse*Event"]
+        BUB["bubble.Bubble.show_text / closed"]
+        TRAY["tray.build_tray"]
+    end
+
+    subgraph External["外部资源"]
+        SIDECAR["sidecar HTTP GET /observe"]
+        ROLE["DyberPet 角色包 pet_conf.json / act_conf.json / action/*.png"]
+    end
+
+    MAIN --> APP
+    APP --> CFG
+    APP --> PLACE
+    APP --> CHAR
+    APP --> REACT
+    APP --> SM
+    APP --> NP
+    APP --> HP
+    APP --> NC
+    APP --> PET
+    APP --> BUB
+    APP --> TRAY
+
+    SIDECAR -->|"JSON {present,identity,confidence,ts_ms,faces}"| HP
+    ROLE --> CHAR
+    HP -->|"PresenceEvent"| SM
+    NP -->|"PresenceEvent"| SM
+    PP -.->|"协议"| HP
+    PP -.->|"协议"| NP
+    CP -.->|"协议"| NC
+    SP -.->|"V2 接入点"| REACT
+
+    SM -->|"take_line(identity, reason)"| REACT
+    REACT -->|"气泡文本 / 动作名"| SM
+    SM --> DEC
+    DEC -->|"apply(decision)"| PET
+    DEC -->|"apply(decision)"| BUB
+
+    PET -->|"clicked / drag_started / drag_ended / action_finished"| SM
+    BUB -->|"closed"| SM
+
+    classDef entry fill:#eef2ff,stroke:#6366f1;
+    classDef core fill:#fff7ed,stroke:#f97316;
+    classDef ext fill:#f5f3ff,stroke:#8b5cf6;
+    classDef ui fill:#ecfdf5,stroke:#10b981;
+    class MAIN,APP,CFG,PLACE entry;
+    class CHAR,REACT,SM,DEC core;
+    class SIDECAR,ROLE ext;
+    class PET,BUB,TRAY ui;
