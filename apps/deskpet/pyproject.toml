@@ -14,4 +14,4 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
 package-dir = { "" = "src" }
-packages = ["deskpet", "deskpet.adapters", "deskpet.ui"]
+packages = ["deskpet", "deskpet.adapters", "deskpet.sidecar", "deskpet.ui"]

@@ -61,3 +61,4 @@ docs/sre/
 # deskpet 本地配置（含本机绝对路径）
 apps/deskpet/config/deskpet.json
 apps/deskpet/config/reactions.json
+apps/deskpet/config/sidecar.json
