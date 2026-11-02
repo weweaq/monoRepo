@@ -2,7 +2,7 @@
 
 ## 待办清单
 
-- [ ] 感知 sidecar（deepface 识别 + `/observe` 服务）落地，替换 `perception.kind=null`
+- [x] 感知 sidecar（`face_observe` 抓帧 + 复用 `face_console` 识别 + `/observe`）落地（2026-11-02；真人唤醒待摄像头排障后复验）
 - [ ] 接入 dev-console 受管服务（`services.json`），仪表盘一键启停/看日志
 - [ ] V2：`SpeechSource` 换 LLM 表达，`ContextProvider` 接 Companion 投影与 langTrack 摘要
 - [ ] 多显示器/不同缩放比下的定位复测（当前只按主屏探针）
@@ -42,3 +42,34 @@
 - 未按计划把 `perception` 默认接到真实识别：MVP 默认 `null`（恒定有人/`unknown`），避免在无 sidecar 环境下启动即报错
 
 **待办更新**：新增上表「待办清单」5 项；MVP 阶段不再回改设计规格。
+
+### 2026-11-02 · 接入 face_observe 识别侧车（复用 face_console）
+
+**背景**：`perception.kind=null` 下桌宠恒定「有人/unknown」，只在启动时叫一声，用户体感是「见到我不说话」。本机已有 `GenericAgent/face_console` 管理台（127.0.0.1:7861，VGG-Face + yunet，PostgreSQL 人脸库，已登记 `张威` 8 条向量），决定复用其识别能力，不在 mono 里重复建库或加载模型。
+
+**已完成**：
+
+- 新增 `src/deskpet/sidecar/face_observe.py`：cv2 抓帧（480 宽、JPEG）→ POST `face_console /api/recognize`（`demography=false`）→ 取最大人脸 → `identity_map` 归一 → `127.0.0.1:8124` 暴露 `/observe` 与 `/health`
+- 失败语义：抓帧或 console 不可达时快照置空并返回 503，桌宠保持原状态；错误日志 300 秒限频
+- 新增 `config/sidecar.example.json`；本机 `sidecar.json`（含姓名映射）与 `deskpet.json` 均 gitignored
+- `pyproject.toml` 打包列表补 `deskpet.sidecar`；新增 `tests/test_face_observe.py`（8 条）
+- 本机 `deskpet.json` 切到 `perception.kind=http`（poll 2s，timeout 3s）
+
+**实测验证**：
+
+| 项 | 结果 |
+|---|---|
+| face_console 状态 | 运行中，`ready=true`，VGG-Face + yunet，成员 `张威`（当前 8 / 旧版 4 / 本地图 8） |
+| 识别链路（登记照） | 通过：`daily_selfies/2026-07-07_090325.jpg` → `name=张威, is_known=true, dist=0.331` → 映射 `me`，confidence 0.669 |
+| sidecar `/health` | `{ok:true, camera:true, console:true}` |
+| sidecar `/observe` | 正常返回 JSON；当前 `present=false, faces=0` |
+| deskpet 切 http 后运行 | 通过：右下角正常显示，因 `present=false` 进入沉睡（Z 符号），证明 http 轮询与无人分支生效 |
+| 单测 / lint | `39 passed`；`ruff check apps/deskpet` 通过 |
+
+**偏差与阻塞**：
+
+- 摄像头两路（索引 0 USB Camera、索引 1 Integrated Camera）连续预热 6 秒后仍为黑帧（平均灰度 0.1 / 4.3），Windows 隐私开关为 `Allow`、设备状态正常，判断为镜头物理遮挡（合盖/快门）或未对准人
+- 因此「真人出现 → 唤醒打招呼」未能完成真机复验；识别正确性已用登记照绕过摄像头验证
+- 待用户排除遮挡后，确认 `camera_index` 用 0 还是 1，再复验唤醒与身份切换
+
+**待办更新**：勾掉 sidecar 项；保留 dev-console 纳管、V2、多显示器复测、独立打包 4 项。

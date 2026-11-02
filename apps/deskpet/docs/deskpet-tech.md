@@ -21,6 +21,7 @@ deskpet 是 Companion 体系的**身体层**：只负责把「当前是谁在旁
 | 适配器 | `adapters/*.py` | 标准库 | `null` / `http` 感知、`NullContext` |
 | 渲染 | `ui/*.py` | PySide6 | 宠物窗、气泡、托盘 |
 | 组装 | `app.py` / `__main__.py` | PySide6 | 配置加载、Qt 事件接线、入口 |
+| 感知侧车 | `sidecar/face_observe.py` | 标准库 + cv2 | 抓帧、调用 `face_console`、暴露 `/observe`；独立进程，不在桌宠内运行 |
 
 内核层不 import Qt，`state.py` 的所有转移都能在无 GUI 环境下测试（`tests/test_state_machine.py`）。
 
@@ -47,6 +48,19 @@ deskpet 是 Companion 体系的**身体层**：只负责把「当前是谁在旁
 
 反应文件（`reactions.example.json`）结构：`identities.<key>.{display_name, greet_action, switch_action, click_action, greet_lines, switch_lines, click_lines}` + `fallback_identity`。缺省 `*_action` 一律回落 `default`；`switch_lines` 为空时回落 `greet_lines`。
 
+sidecar 配置独立成 `config/sidecar.json`（gitignored，样例 `sidecar.example.json`）：
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `camera_index` | `0` | OpenCV 摄像头索引（`CAP_DSHOW`） |
+| `capture_width` | `480` | 抓帧后缩放宽，降低上传与推理开销 |
+| `interval_seconds` | `1.5` | 抓帧+识别周期 |
+| `console_url` | `http://127.0.0.1:7861` | face_console 地址，实际请求 `/api/recognize` |
+| `threshold` | `0.68` | 透传给 face_console 的 cosine 阈值 |
+| `observe_port` | `8124` | `/observe` 监听端口（仅 127.0.0.1） |
+| `jpeg_quality` | `85` | 上传 JPEG 质量 |
+| `identity_map` | `{}` | face_console 姓名 → deskpet 身份 key（如 `{"张威": "me"}`） |
+
 ## 4. 感知契约
 
 sidecar 只需实现 `GET /observe` 返回 JSON：
@@ -58,6 +72,16 @@ sidecar 只需实现 `GET /observe` 返回 JSON：
 - 身份由 sidecar 归一成稳定 key（如 `me` / `unknown`），deskpet 不认脸
 - `HttpPerception.poll()` 对 `identity`（无人时为 `__absent__`）做 `stable_polls` 次连续确认，未达次数返回 `None`
 - 请求失败/超时/坏 JSON 一律返回 `None`，只 `logger.warning`，不影响主循环（验收项 7）
+
+### 4.1 face_observe 实现（`sidecar/face_observe.py`）
+
+链路：摄像头 → `FrameSource.grab_data_url`（cv2 抓帧、缩到 480 宽、JPEG→dataURL）→ `ConsoleClient.recognize`（POST `face_console` 的 `/api/recognize`，`demography=false`）→ `snapshot_from_response`（`pick_face` 取最大人脸，`identity_map` 命中且 `is_known` 才映射，否则 `unknown`，`confidence = 1 - distance`）→ `Observer` 持有最新快照 → `GET /observe`。
+
+- 进程独立：只依赖标准库 + cv2，不 import deepface、不读人脸库；识别与登记都在 `GenericAgent/face_console`
+- `GET /health` 返回 `{ok, camera, console}`，用于排障
+- 抓帧失败或 face_console 不可达：快照置空，`/observe` 返回 503 → `HttpPerception` 得到 `None`，桌宠保持原状态
+- 失败日志按 300 秒限频，避免每 1.5 秒刷一条
+- 摄像头独占：sidecar 运行期间 face_console 网页无法再打开摄像头
 
 ## 5. 状态机
 
@@ -128,6 +152,7 @@ Windows 150% 缩放下 `move()` 的入参是 Qt 逻辑坐标，而部分环境�
 | `test_reactions.py` | 身份查表、未知回落、冷却、每小时上限、空台词池、随仓 example 的点击反应契约 |
 | `test_state_machine.py` | 无人→沉睡→唤醒→打招呼、身份切换、点击、拖拽/掉落、气泡期间的状态 |
 | `test_http_perception.py` | 正常返回、超时、非 200、坏 JSON、去抖 |
+| `test_face_observe.py` | 无人/已登记/未登记/陌生/小人脸判定、最大人脸选择、置信度截断、配置默认值 |
 | `test_app_config.py` | 配置解析与非法值 |
 | `test_ui_smoke.py` / `test_ui_bubble.py` | offscreen 构建、单帧最小停留、气泡文本 |
 
@@ -135,5 +160,7 @@ Windows 150% 缩放下 `move()` 的入参是 Qt 逻辑坐标，而部分环境�
 
 - 全屏独占（DirectX exclusive）场景下置顶会失效
 - 角色美术资源不入库，克隆后需自行准备 `pack_dir`（见 `config/deskpet.example.json`）
-- 识别能力完全依赖 sidecar；本仓 MVP 未附带 deepface 侧车实现
+- 识别链路依赖 `face_console` 在 7861 运行；sidecar 只做抓帧与归一，不内嵌模型
+- 摄像头被遮挡/关闭时只能拿到黑帧，sidecar 会判定「无人」，桌宠进入沉睡
+- 摄像头独占：sidecar 运行期间 face_console 网页无法取流
 - 托盘「暂停感知」只跳过轮询，不关闭窗口动画

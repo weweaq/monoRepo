@@ -35,8 +35,10 @@ flowchart LR
         TRAY["tray.build_tray"]
     end
 
-    subgraph External["外部资源"]
-        SIDECAR["sidecar HTTP GET /observe"]
+    subgraph External["外部资源与感知侧车"]
+        CAMERA["摄像头 FrameSource.grab_data_url（cv2 抓帧 480 宽）"]
+        SIDECAR["sidecar/face_observe.Observer GET /observe /health"]
+        CONSOLE["GenericAgent/face_console POST /api/recognize（127.0.0.1:7861）"]
         ROLE["DyberPet 角色包 pet_conf.json / act_conf.json / action/*.png"]
     end
 
@@ -53,6 +55,9 @@ flowchart LR
     APP --> BUB
     APP --> TRAY
 
+    CAMERA -->|"dataURL 帧"| SIDECAR
+    SIDECAR -->|"image + threshold, demography=false"| CONSOLE
+    CONSOLE -->|"faces[{name,is_known,distance,box}]"| SIDECAR
     SIDECAR -->|"JSON {present,identity,confidence,ts_ms,faces}"| HP
     ROLE --> CHAR
     HP -->|"PresenceEvent"| SM
@@ -77,5 +82,5 @@ flowchart LR
     classDef ui fill:#ecfdf5,stroke:#10b981;
     class MAIN,APP,CFG,PLACE entry;
     class CHAR,REACT,SM,DEC core;
-    class SIDECAR,ROLE ext;
+    class CAMERA,SIDECAR,CONSOLE,ROLE ext;
     class PET,BUB,TRAY ui;

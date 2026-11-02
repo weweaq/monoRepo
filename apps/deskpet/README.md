@@ -3,7 +3,7 @@
 读取本机 DyberPet 角色包，在桌面右下角显示一个置顶透明的像素角色：能拖动、会掉落、点击有反应，按「旁边是谁」切换动作与台词，没人时睡觉、有人回来时唤醒打招呼。
 
 - 只做展示与交互，**不产生事实、不写数据库、不调用 LLM**
-- 身份识别交给独立的 sidecar 进程（MVP 默认 `null` 感知：恒定「有人、未知身份」）
+- 身份识别交给独立的 sidecar 进程：本仓的 `face_observe` 抓帧后调用 `GenericAgent/face_console` 的 `/api/recognize`，再归一成 `/observe`
 - 角色美术资源不进仓，需自备 DyberPet 角色包
 
 技术细节见 [docs/deskpet-tech.md](docs/deskpet-tech.md)，架构图见 [docs/architecture-flow.mmd](docs/architecture-flow.mmd)，执行记录见 [docs/ROADMAP.md](docs/ROADMAP.md)。
@@ -61,16 +61,34 @@ uv run --package deskpet deskpet
 
 动作名不存在时回落 `default`；`switch_lines` 为空时回落 `greet_lines`。
 
-## 感知接口（接识别 sidecar 时）
+## 识别 sidecar（face_observe）
 
-把 `deskpet.json` 的 `perception.kind` 改成 `http`，sidecar 提供：
+`src/deskpet/sidecar/face_observe.py` 是独立进程：抓摄像头帧 → POST 给 `face_console` 的 `/api/recognize` → 取最大人脸 → 按 `identity_map` 归一 → 在 `127.0.0.1:8124` 暴露 `/observe`。
 
-```json
-GET /observe
-{"present": true, "identity": "me", "confidence": 0.95, "ts_ms": 1710000000000, "faces": 1}
+前置条件：`GenericAgent/face_console` 已在 `127.0.0.1:7861` 运行，且人脸库里已登记你的照片。
+
+```powershell
+# 1. 本机配置（gitignored）
+Copy-Item apps/deskpet/config/sidecar.example.json apps/deskpet/config/sidecar.json
+#    把 identity_map 改成 {"<face_console 里的名字>": "me"}
+
+# 2. 用带 cv2 的解释器启动（本机为 base conda）
+D:\softwares\miniconda\python.exe apps\deskpet\src\deskpet\sidecar\face_observe.py --config apps\deskpet\config\sidecar.json
+
+# 3. 验证
+Invoke-RestMethod http://127.0.0.1:8124/health
+Invoke-RestMethod http://127.0.0.1:8124/observe
 ```
 
-deskpet 只消费这个结果，不做识脸。sidecar 挂掉时轮询失败会被吞掉并告警，宠物继续运行。
+然后把 `deskpet.json` 的 `perception.kind` 改成 `http`。摄像头同一时刻只能被一个进程占用：日常只跑 sidecar，需要登记/管理人脸时再开 face_console 网页。
+
+`/observe` 返回：
+
+```json
+{"present": true, "identity": "me", "confidence": 0.67, "ts_ms": 1710000000000, "faces": 1}
+```
+
+deskpet 只消费这个结果，不做识脸。sidecar 或 face_console 不可达时 `/observe` 返回 503，桌宠保持原状态继续运行。
 
 ## 测试
 
@@ -83,4 +101,5 @@ uv run ruff check apps/deskpet
 
 - 全屏独占游戏下置顶失效（不支持该场景）
 - 高 DPI 定位按主屏探针实测倍率，多显示器不同缩放比需另行复测
-- 未附带识别 sidecar；MVP 默认 `null` 感知
+- 识别依赖 `face_console` 与本机摄像头；镜头被遮挡/关闭时 sidecar 只能拿到黑帧，桌宠会一直判定无人
+- 摄像头独占：sidecar 运行期间，face_console 网页打不开摄像头
