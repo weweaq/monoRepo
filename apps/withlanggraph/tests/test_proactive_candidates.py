@@ -308,8 +308,10 @@ def test_seed_candidates_marks_kind_and_source(tmp_path):
     assert row["asks"] == 0
 
 
-def test_seed_candidates_topic_cooldown_and_answered_dedupe(tmp_path):
+def test_seed_candidates_topic_cooldown_and_answered_dedupe(tmp_path, monkeypatch):
     cfg = Config.for_tests(tmp_path)
+    # 冷却窗口按 wall clock 计算：冻结到种子日后 2 天，避免跨日跑测试时滑出 7 天窗口
+    monkeypatch.setattr("gacore.qa_store._now_dt", lambda: datetime(2026, 10, 28, 8, 30, tzinfo=_TZ))
     seed_candidates(cfg, [_row()], day="2026-10-26")
     # 同 topic、不同措辞：7 天冷却命中
     out = seed_candidates(

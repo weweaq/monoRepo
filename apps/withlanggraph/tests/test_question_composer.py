@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from gacore.config import Config
@@ -94,6 +95,9 @@ def test_t_c3_evidence_guard_rejects_fabricated_numbers(tmp_path, monkeypatch):
 # T-C4：同 topic 7 天冷却——第二次出题被拒
 def test_t_c4_topic_cooldown(tmp_path, monkeypatch):
     cfg = _cfg(tmp_path)
+    # 冷却窗口按 wall clock 计算：冻结到种子日后 2 天，避免跨日跑测试时滑出 7 天窗口
+    frozen = datetime(2026, 10, 28, 8, 30, tzinfo=timezone(timedelta(hours=8)))
+    monkeypatch.setattr("gacore.qa_store._now_dt", lambda: frozen)
     surf = _surface()
     reply = _llm_reply({
         "question": "连着几晚都折腾到挺晚——最近工作上是有点压着吗？",
