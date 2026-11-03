@@ -73,3 +73,19 @@
 - 待用户排除遮挡后，确认 `camera_index` 用 0 还是 1，再复验唤醒与身份切换
 
 **待办更新**：勾掉 sidecar 项；保留 dev-console 纳管、V2、多显示器复测、独立打包 4 项。
+
+### 2026-11-03 · face_observe 单帧漏检沿用最近有人结果（presence hold）
+
+**背景**：侧车以约 1.5s 周期轮询，识别偶发漏检（单帧无人）会让桌宠的去抖被逐帧闪断，影响体验。
+
+**已完成**：
+
+- `face_observe.py` 新增 `apply_presence_hold`：无人但距上次「有人」快照 ≤ `presence_hold_seconds` 时沿用该快照（仅刷新 `ts_ms`）；超窗或从未有人则回落 absent
+- 新增配置 `presence_hold_seconds`（默认 3.0），`sidecar.example.json` 同步示例；Observer 持 `_last_present` / `_last_present_ms` 锚点
+- `tests/test_face_observe.py` 新增 4 条用例：窗口内沿用、超窗回落、无历史保持 absent、有人时刷新锚点
+
+**实测验证**：`uv run --all-packages pytest -q` 全仓 2362 passed（含新增用例）；`ruff check apps packages tests` 通过。
+
+**偏差说明**：无。
+
+**待办更新**：不变。

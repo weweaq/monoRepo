@@ -78,6 +78,7 @@ sidecar 只需实现 `GET /observe` 返回 JSON：
 链路：摄像头 → `FrameSource.grab_data_url`（cv2 抓帧、缩到 480 宽、JPEG→dataURL）→ `ConsoleClient.recognize`（POST `face_console` 的 `/api/recognize`，`demography=false`）→ `snapshot_from_response`（`pick_face` 取最大人脸，`identity_map` 命中且 `is_known` 才映射，否则 `unknown`，`confidence = 1 - distance`）→ `Observer` 持有最新快照 → `GET /observe`。
 
 - 进程独立：只依赖标准库 + cv2，不 import deepface、不读人脸库；识别与登记都在 `GenericAgent/face_console`
+- **presence hold**：`Observer._poll_once` 通过 `apply_presence_hold` 在单帧漏检时沿用最近一次「有人」快照（仅刷新 `ts_ms`），最长保持 `presence_hold_seconds`（默认 3.0）；超过窗口或从未有人则回落 `absent`，避免桌宠去抖被逐帧闪断卡住
 - `GET /health` 返回 `{ok, camera, console}`，用于排障
 - 抓帧失败或 face_console 不可达：快照置空，`/observe` 返回 503 → `HttpPerception` 得到 `None`，桌宠保持原状态
 - 失败日志按 300 秒限频，避免每 1.5 秒刷一条
