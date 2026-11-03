@@ -59,6 +59,7 @@ sidecar 配置独立成 `config/sidecar.json`（gitignored，样例 `sidecar.exa
 | `threshold` | `0.68` | 透传给 face_console 的 cosine 阈值 |
 | `observe_port` | `8124` | `/observe` 监听端口（仅 127.0.0.1） |
 | `jpeg_quality` | `85` | 上传 JPEG 质量 |
+| `presence_hold_seconds` | `3.0` | 单帧漏检时沿用最近一次「有人」结果的最长时长（秒） |
 | `identity_map` | `{}` | face_console 姓名 → deskpet 身份 key（如 `{"张威": "me"}`） |
 
 ## 4. 感知契约
