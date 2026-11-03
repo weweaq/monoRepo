@@ -6,6 +6,7 @@
   "threshold": 0.68,
   "observe_port": 8124,
   "jpeg_quality": 85,
+  "presence_hold_seconds": 3.0,
   "identity_map": {
     "<face_console 中登记的名字>": "me"
   }

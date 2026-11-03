@@ -32,6 +32,7 @@ def load_config(path: Path) -> dict[str, Any]:
     cfg.setdefault("threshold", 0.68)
     cfg.setdefault("observe_port", 8124)
     cfg.setdefault("jpeg_quality", 85)
+    cfg.setdefault("presence_hold_seconds", 3.0)
     cfg.setdefault("identity_map", {})
     return cfg
 
@@ -69,6 +70,22 @@ def snapshot_from_response(
         "faces": len(faces),
         "ts_ms": now_ms,
     }
+
+
+def apply_presence_hold(
+    snapshot: dict[str, Any],
+    last_present: dict[str, Any] | None,
+    last_present_ms: int,
+    hold_ms: int,
+) -> tuple[dict[str, Any], dict[str, Any] | None, int]:
+    """单帧漏检时沿用最近一次「有人」结果，避免桌宠的去抖被逐帧闪断卡住。"""
+    if snapshot["present"]:
+        return snapshot, snapshot, snapshot["ts_ms"]
+    if last_present is not None and snapshot["ts_ms"] - last_present_ms <= hold_ms:
+        held = dict(last_present)
+        held["ts_ms"] = snapshot["ts_ms"]
+        return held, last_present, last_present_ms
+    return snapshot, None, last_present_ms
 
 
 class FrameSource:
@@ -135,6 +152,9 @@ class Observer:
         self._frames = FrameSource(int(cfg["camera_index"]), int(cfg["capture_width"]), int(cfg["jpeg_quality"]))
         self._console = ConsoleClient(str(cfg["console_url"]), float(cfg["threshold"]))
         self._identity_map = {str(k): str(v) for k, v in (cfg.get("identity_map") or {}).items()}
+        self._hold_ms = int(float(cfg["presence_hold_seconds"]) * 1000)
+        self._last_present: dict[str, Any] | None = None
+        self._last_present_ms = 0
         self._lock = threading.Lock()
         self._snapshot: dict[str, Any] | None = None
         self._camera_ok = False
@@ -183,7 +203,12 @@ class Observer:
             return
         with self._lock:
             self._console_ok = True
-        snapshot = snapshot_from_response(response, self._identity_map, int(time.time() * 1000))
+        snapshot, self._last_present, self._last_present_ms = apply_presence_hold(
+            snapshot_from_response(response, self._identity_map, int(time.time() * 1000)),
+            self._last_present,
+            self._last_present_ms,
+            self._hold_ms,
+        )
         self._set_snapshot(snapshot)
         logger.info(
             "deskpet.face_observe: present=%s identity=%s faces=%s",

@@ -3,7 +3,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from deskpet.sidecar.face_observe import load_config, pick_face, snapshot_from_response
+from deskpet.sidecar.face_observe import (
+    apply_presence_hold,
+    load_config,
+    pick_face,
+    snapshot_from_response,
+)
 
 
 def _face(name: str, *, known: bool, distance: float = 0.3, w: int = 100, h: int = 120) -> dict:
@@ -74,6 +79,46 @@ def test_confidence_is_clamped() -> None:
     snapshot = snapshot_from_response(response, {"张威": "me"}, 1)
 
     assert snapshot["confidence"] == 0.0
+
+
+def _absent(ts_ms: int) -> dict:
+    return {"present": False, "identity": None, "confidence": 0.0, "faces": 0, "ts_ms": ts_ms}
+
+
+def _present(ts_ms: int) -> dict:
+    return {"present": True, "identity": "me", "confidence": 0.6, "faces": 1, "ts_ms": ts_ms}
+
+
+def test_presence_hold_reuses_last_hit_within_window() -> None:
+    held, last, last_ms = apply_presence_hold(_absent(1000), _present(500), 500, 3000)
+
+    assert held["present"] is True
+    assert held["identity"] == "me"
+    assert held["ts_ms"] == 1000
+    assert last == _present(500)
+    assert last_ms == 500
+
+
+def test_presence_hold_expires() -> None:
+    held, last, _ = apply_presence_hold(_absent(4000), _present(500), 500, 3000)
+
+    assert held["present"] is False
+    assert last is None
+
+
+def test_presence_hold_without_previous_hit_stays_absent() -> None:
+    held, last, _ = apply_presence_hold(_absent(1000), None, 0, 3000)
+
+    assert held["present"] is False
+    assert last is None
+
+
+def test_present_snapshot_refreshes_hold_anchor() -> None:
+    held, last, last_ms = apply_presence_hold(_present(1200), _present(500), 500, 3000)
+
+    assert held is last
+    assert held["ts_ms"] == 1200
+    assert last_ms == 1200
 
 
 def test_load_config_applies_defaults(tmp_path: Path) -> None:
