@@ -89,3 +89,17 @@
 **偏差说明**：无。
 
 **待办更新**：不变。
+
+### 2026-11-04 · 仓库体检：tech 配置表补 `window.anchor` 键
+
+**背景**：例行仓库体检（repo-hygiene）做 R5 三处同步核查时发现，`deskpet-tech.md` §3 配置表列了 `character.*`、`window.margin`、`window.always_on_top` 等键，却漏了同为 `window` 段的 `anchor`；而 `app.py` 确实读取该键、`deskpet.example.json` 也确实写了该键。
+
+**已完成**：
+
+- `docs/deskpet-tech.md` §3 配置表补一行 `window.anchor` / `bottom_right` / 「仅记录，当前只实现右下角锚点」（`app.py:40,74` 只读入配置，`ui/pet_window.py` 未消费该值）
+
+**实测验证**：`ruff check apps packages tests` 通过；`uv run --all-packages pytest -q` 全仓 2362 passed, 4 skipped；`node apps/mermaid-viewer/tests/check_prompt_logic.js` ALL PASS；`apps/deskpet/tests` 单跑 43 passed。
+
+**偏差说明**：本次仅文档补漏，未改动源码与架构图（`anchor` 非架构组件级信息，不在 `.mmd` 中体现）。
+
+**待办更新**：不变。

@@ -33,6 +33,7 @@ deskpet 是 Companion 体系的**身体层**：只负责把「当前是谁在旁
 |---|---|---|
 | `character.pack_dir` | 空（必填） | DyberPet 角色包根目录 |
 | `character.scale` | `1.0` | 覆盖角色包内的 `scale` |
+| `window.anchor` | `bottom_right` | 仅记录，当前只实现右下角锚点 |
 | `window.margin` | `[48, 48]` | 右下角留白（Qt 逻辑坐标） |
 | `window.always_on_top` | `true` | 仅记录，窗口始终置顶 |
 | `perception.kind` | `null` | `null` / `http`，非法值启动即报错 |
