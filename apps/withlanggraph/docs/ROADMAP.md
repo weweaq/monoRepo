@@ -6492,3 +6492,23 @@ stub 消除，另把自己写的 600 条事件窗口用例缩到 20 条。
 
 **遗留**：checkself 部分用例直接读真实 `data/profile.db`，与运行中的 review 服务并发时偶发
 `sqlite locked`（既有问题，登记待修）。
+
+### 2026-11-03 · 修复测试时间炸弹（topic 冷却按 wall clock 导致跨日失效）
+
+**背景**：例行仓库体检首跑全仓门禁出现 `2356 passed, 2 failed`，失败项为
+`test_seed_candidates_topic_cooldown_and_answered_dedupe`、`test_t_c4_topic_cooldown`。
+根因：用例写死种入 day=`2026-10-26`，而 topic 7 天冷却的 cutoff 按真实 wall clock 计算；
+跨日后 cutoff 越过种子日，冷却窗口失效——属测试时间耦合缺陷，非业务逻辑错误。
+
+**已完成**（`f0d6f3c`）：
+
+- `tests/test_proactive_candidates.py` / `tests/test_question_composer.py`：用 `monkeypatch`
+  冻结 `gacore.qa_store._now_dt` 到种子日后 2 天（2026-10-28 08:30 +08），使冷却窗口与运行日期解耦
+- 仅动测试文件，无业务代码与接口变更
+
+**实测验证**：修复后全仓 **2358 passed, 4 skipped**（较失败态多 2 例通过）；后续 presence hold
+批次与本次体检复核均为 **2362 passed, 4 skipped**，ruff 全绿。
+
+**偏差说明**：本条目为体检补记（提交当时未附路书记录），仅补文档，未改代码。
+
+**待办更新**：不变。
