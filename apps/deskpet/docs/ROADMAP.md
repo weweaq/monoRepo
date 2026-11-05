@@ -103,3 +103,17 @@
 **偏差说明**：本次仅文档补漏，未改动源码与架构图（`anchor` 非架构组件级信息，不在 `.mmd` 中体现）。
 
 **待办更新**：不变。
+
+### 2026-11-05 · 仓库体检：tech §9 测试表补 presence hold 用例
+
+**背景**：例行仓库体检（repo-hygiene）做 R5 三处同步核查时发现，`deskpet-tech.md` §9 测试表对 `test_face_observe.py` 的覆盖描述仍停留在追加 presence hold 之前的 8 类场景，而该文件实际已有 12 条用例（含 4 条 presence hold）。§4.1 已写入 presence hold 机制，§9 未跟上，属漏同步的文档节。
+
+**已完成**：
+
+- `docs/deskpet-tech.md` §9：`test_face_observe.py` 一行补「presence hold（窗口内沿用/超窗回落/无历史保持 absent/有人刷新锚点）（共 12 条）」
+
+**实测验证**：`uv run --all-packages pytest apps/deskpet/tests -q` → 43 passed；`Select-String tests/test_face_observe.py -Pattern '^def test'` 计数 12，其中 presence hold 相关 4 条（文件行 92/102/109/116）。
+
+**偏差说明**：本次仅文档补漏，未改动源码、架构图与 `*.example.json`（presence hold 不改变模块/数据流/依赖，`.mmd` 无对应节点或连线需同步）。
+
+**待办更新**：不变。

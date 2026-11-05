@@ -155,7 +155,7 @@ Windows 150% 缩放下 `move()` 的入参是 Qt 逻辑坐标，而部分环境�
 | `test_reactions.py` | 身份查表、未知回落、冷却、每小时上限、空台词池、随仓 example 的点击反应契约 |
 | `test_state_machine.py` | 无人→沉睡→唤醒→打招呼、身份切换、点击、拖拽/掉落、气泡期间的状态 |
 | `test_http_perception.py` | 正常返回、超时、非 200、坏 JSON、去抖 |
-| `test_face_observe.py` | 无人/已登记/未登记/陌生/小人脸判定、最大人脸选择、置信度截断、配置默认值 |
+| `test_face_observe.py` | 无人/已登记/未登记/陌生/小人脸判定、最大人脸选择、置信度截断、presence hold（窗口内沿用/超窗回落/无历史保持 absent/有人刷新锚点）、配置默认值（共 12 条） |
 | `test_app_config.py` | 配置解析与非法值 |
 | `test_ui_smoke.py` / `test_ui_bubble.py` | offscreen 构建、单帧最小停留、气泡文本 |
 
