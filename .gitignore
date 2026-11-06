@@ -62,3 +62,6 @@ docs/sre/
 apps/deskpet/config/deskpet.json
 apps/deskpet/config/reactions.json
 apps/deskpet/config/sidecar.json
+
+# agent 会话导出快照（opencode ses_* 运行时记录，非源码，勿入库）
+docs/checkself.json
