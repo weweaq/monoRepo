@@ -8,6 +8,20 @@
 
 ## 执行记录
 
+### 2026-11-07 · 架构图移除未定义的类样式节点 INCRI（符号失真）
+
+**背景**：例行仓库体检（repo-hygiene）做 R5 架构图可回溯性核查：解析 `docs/architecture-flow.mmd` 全部节点 ID 后比对 `class ... core;` 样式列表，发现 `INCRI` 既无节点定义也无 subgraph 同名，属符号名失真（该 ID 自初始版本 `2cd0366` 起即存在）。
+
+**已完成**：
+
+- `docs/architecture-flow.mmd:42`：`class PICK,INCRI,RENDER,REVIEW,DUAL core;` → `class PICK,RENDER,REVIEW,DUAL core;`（仅删悬空 ID，未改任何节点/连线/分组）
+
+**实测验证**：全仓 `.mmd`（排除 `tmp_pytest*`）节点引用扫描，仅此 1 处悬空类样式 ID；改后 mermaid-viewer 图仍 21 个已定义节点、3 个 subgraph 不变，`node apps/mermaid-viewer/tests/check_prompt_logic.js` 针对 withlanggraph 图，不受影响（该图 `bad_class_ids` 为空）。
+
+**偏差说明**：`INCRI` 无对应源码符号，删除不影响任何可回溯节点；`docs/mermaid-viewer-tech.md` 未提及该 ID，无需同步。
+
+**待办更新**：不变。
+
 ### 2026-10-04 · tests/check_prompt_logic.js 期望行号随架构图 v3 改版同步
 
 **背景**：withlanggraph 日报链路 v3 改版重写了 `architecture-flow.mmd`（FB 节点移至行 87、`CU -. 日报正文 .-> FB` 移至行 111），该测试对真实 .mmd 硬编码的期望行号（70/94）失效，2 项断言 FAIL。图改版属合法变更，属测试 fixture 机械漂移。
