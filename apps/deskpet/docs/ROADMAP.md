@@ -117,3 +117,17 @@
 **偏差说明**：本次仅文档补漏，未改动源码、架构图与 `*.example.json`（presence hold 不改变模块/数据流/依赖，`.mmd` 无对应节点或连线需同步）。
 
 **待办更新**：不变。
+
+### 2026-11-07 · 仓库体检：tech §9 测试表补 test_ports.py（漏同步的文档节）
+
+**背景**：例行仓库体检（repo-hygiene）做 R5 三处同步核查时，将 `apps/deskpet/tests/` 实际文件清单（10 个 `test_*.py`）与 `deskpet-tech.md` §9 表格逐项比对，发现 `test_ports.py` 自 2026-11-01（提交 `47c67ce`）落地后从未进入 §9 表，属漏同步的文档节。
+
+**已完成**：
+
+- `docs/deskpet-tech.md` §9：表首补一行 `test_ports.py` → `PresenceEvent` 默认 `faces=1`；frozen 数据类字段取值（未断言 `FrozenInstanceError`）
+
+**实测验证**：`Get-ChildItem apps/deskpet/tests/test_*.py` 计数 10，与 §9 表行数一致；`apps/deskpet/tests/test_ports.py` 2 条用例（`test_presence_event_defaults` / `test_presence_event_is_frozen`）；`src/deskpet/ports.py:9,15` 为 `@dataclass(frozen=True)` 与 `faces: int = 1`。
+
+**偏差说明**：本次仅文档补漏，未改动源码（`ports.py` 契约未变）、架构图（`Ports` 子图已含 `ports.py` 节点，无新增模块/连线）与配置样例。
+
+**遗留（待船长决定）**：`test_presence_event_is_frozen` 仅断言字段取值，未断言写入抛 `FrozenInstanceError`，测试名与断言强度不符。

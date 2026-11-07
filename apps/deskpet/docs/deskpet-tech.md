@@ -151,6 +151,7 @@ Windows 150% 缩放下 `move()` 的入参是 Qt 逻辑坐标，而部分环境�
 
 | 文件 | 覆盖 |
 |---|---|
+| `test_ports.py` | `PresenceEvent` 默认 `faces=1`；frozen 数据类字段取值（未断言 `FrozenInstanceError`） |
 | `test_character_pack.py` | 整数帧序、`act_num` 语义、缺动作回落、缺 `default` 报错 |
 | `test_reactions.py` | 身份查表、未知回落、冷却、每小时上限、空台词池、随仓 example 的点击反应契约 |
 | `test_state_machine.py` | 无人→沉睡→唤醒→打招呼、身份切换、点击、拖拽/掉落、气泡期间的状态 |
