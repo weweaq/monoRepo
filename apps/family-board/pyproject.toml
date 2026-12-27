@@ -1,0 +1,19 @@
+[project]
+name = "family-board"
+version = "0.1.0"
+description = "家庭共用看板（成员待办 + 冰箱食材保质期，stdlib only）"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+family-board = "family_board.server:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]

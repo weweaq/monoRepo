@@ -1,0 +1,6 @@
+# Runtime data (SQLite DB) -- only data/README.md is tracked (R11)
+data/*
+!data/README.md
+
+# Runtime logs (JSONL per run)
+logs/
