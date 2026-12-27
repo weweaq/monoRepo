@@ -55,15 +55,18 @@
 - **代码质量阻塞 · 触控目标**：`.summary-fridge` `min-height` 36px → 40px，与「触控目标 ≥ 40px」契约一致（浏览器实测高度 41.7px）。
 - **代码质量阻塞 · 迁移版本号**：`_migrate_v1` 固定写 `PRAGMA user_version = 1`（不再用 `SCHEMA_VERSION`），`_ensure_schema` 逐级判断；包级 AGENTS 与 tech 同步说明每个 `_migrate_vN` 只写自己的版本号。
 - **其他真实小缺陷**：`_parse_id` 改为仅 ASCII 十进制（`²` 等上标字符返回 404 而非 500，补 raw socket 测例）；清空已完成按钮 `finally` 按当前已完成数重置禁用态；顶栏桌面按钮（刷新/成员管理）断点从 700px 统一到 900px（与布局一致，新增 800px 浏览器断言）；写操作成功日志记录真实状态码 200/201（补断言）；`main` 仅在 `--host 0.0.0.0` 时打印局域网地址（与 mermaid-viewer 一致）；未选「我是谁」首次成功操作 toast 轻提示可点顶部选择；已完成卡片始终显示负责人徽标（空为「全家」）；删除死代码 `now_cst_text`，`today_cst` 测试改为对比东八日期；`sqlite3.connect(timeout=10.0)`；根 `.gitignore` 改为 `apps/*/data/*` + `!apps/*/data/README.md`（各 data README 可自然入库）；架构图 `LOG` 节点移入 `logger.py` 子图；`docs/next-steps.md` 补 §1 快照注记、family-board 链接与 `uv pip check` 存量说明。
-- **新增测试**：`test_db.py` 补未知 `actor_id` 完成报错、删除成员未分配仅计 `assignee_id`；`test_server.py` 补部分 PATCH/重名/400/404、raw socket keep-alive 4 例、上标 id 404、日志状态码；合计 **39 条**。
+- **新增测试**：`test_db.py` 补未知 `actor_id` 完成报错、删除成员未分配仅计 `assignee_id`；`test_server.py` 补部分 PATCH/重名/400/404、raw socket keep-alive 用例、上标 id 404、日志状态码。
+- **复审后收口（nice-to-have）**：`_prepare_body` 严格解析 `Content-Length`（至多一个、非空 ASCII 纯十进制，拒绝 `+5`/重复头/空值），任何 `Transfer-Encoding`（含 `identity`）一律 `400` + `Connection: close`；`_ensure_schema` 改由 `_MIGRATIONS` 映射 + `SCHEMA_VERSION` 逐级驱动（每个 `_migrate_vN` 仍只写自己的 `PRAGMA user_version = N`）；tech 补 `Handler.timeout = 30`、`setOnline(true)` 口径（任何 HTTP 响应即视为可达）、`_prepare_body` 与 `_MIGRATIONS` 说明；`test_db` 修正 `SCHEMA_VERSION` 断言归属；`test_server` 补重复/畸形 `Content-Length`、`Transfer-Encoding: identity` 与 `> 1MiB` 直接 400 用例；合计 **40 条**。
 - **检视提及但未做（不阻塞，记入后续）**：写接口 `Content-Type` 校验、SQLite WAL、前端自动化测试入库、成员管理弹窗跨端刷新。
 
 **实测验证**：
 
-- `uv run --no-sync pytest apps/family-board/tests -q` → **39 passed**；`uv run --no-sync ruff check apps/family-board` → All checks passed!
+- `uv run --no-sync pytest apps/family-board/tests -q` → **40 passed**（2.33s）；`uv run --no-sync ruff check apps/family-board` → All checks passed!
 - 浏览器冒烟（Playwright Chromium headless）→ **44 项断言全过**（较上轮 +3：摘要按钮高度 ≥ 40px、800px 仍用手机顶栏、清空已完成按钮禁用态）。
-- 全仓门禁：`uv run --no-sync ruff check apps packages tests` → All checks passed!；`uv run --no-sync pytest -q` → **2411 passed, 4 skipped, 3 warnings**（152.44s，3 条 warning 均为存量 starlette/fastapi deprecation）。
+- 全仓门禁：`uv run --no-sync ruff check apps packages tests` → All checks passed!；`uv run --no-sync pytest -q` → **2412 passed, 4 skipped, 3 warnings**（159.87s，3 条 warning 均为存量 starlette/fastapi deprecation）。
 
 **偏差说明**：无 HTTP 成功响应契约变更；新增的 400+`Connection: close` 仅作用于畸形/超限/不支持的请求体。架构图仅移动 `LOG` 节点到 `logger.py` 子图，节点与连线语义不变。`apps/dev-console/docs/ROADMAP.md` 因含他人未提交 WIP 仍未补记本次 services.json 变更，待 P0-1 收口后补一条。
 
-**待办更新**：检视 3 条阻塞问题已修复，待原检视 agent 复审确认；上一节待办不变。
+**复审结论**：安全与代码质量两位原检视 agent 复核均为 `<verdict>PASS</verdict>`、无阻塞问题；3 条阻塞问题确认关闭。
+
+**待办更新**：检视闭环完成（检视 → 修复 → 复审 PASS）；上一节待办不变。

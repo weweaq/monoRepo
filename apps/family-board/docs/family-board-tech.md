@@ -27,7 +27,7 @@
 | `expiry_info(expires_on, today)` | `domain.py` | 返回 `{"state","label","days"}`，state ∈ `expired / today / soon / ok / none` |
 | `fridge_summary(items, today)` | `domain.py` | 统计 `{"expired","today","soon","total"}`，仅 `kind == "fridge"`，`soon` 不含今天 |
 | `due_info(due_date, today)` | `domain.py` | 返回 `{"state","label","days"}`，state ∈ `overdue / today / upcoming / none` |
-| `connect` / `init_db` / `_ensure_schema` / `_migrate_v1` | `db.py` | 连接（开启外键、`timeout=10s`）、建表迁移（`_migrate_v1` 写 `PRAGMA user_version = 1`，`_ensure_schema` 逐级升级） |
+| `connect` / `init_db` / `_ensure_schema` / `_migrate_v1` / `_MIGRATIONS` | `db.py` | 连接（开启外键、`timeout=10s`）、建表迁移（`_migrate_v1` 写 `PRAGMA user_version = 1`，`_ensure_schema` 按 `_MIGRATIONS` 映射从当前版本逐级升级到 `SCHEMA_VERSION`） |
 | `today_cst` | `db.py` | 东八区日期 `YYYY-MM-DD`（`Asia/Shanghai`，无 tzdata 回退固定 +08:00） |
 | `list_members` / `create_member` / `update_member` / `delete_member` | `db.py` | 成员 CRUD、自动配色（`PALETTE`）、重名 `ConflictError`、删除时关联字段置空并返回未分配条目数 |
 | `list_items` / `create_item` / `update_item` / `delete_item` / `clear_done` | `db.py` | 条目 CRUD、完成/重开记录、清空已完成（仅 `kind='task' AND status='done'`） |
@@ -35,7 +35,7 @@
 | `ValidationError` / `NotFoundError` / `ConflictError` | `db.py` | 映射 HTTP 400 / 404 / 409 |
 | `JsonlLogger.log` | `logger.py` | 写 `logs/<runstamp>/app.jsonl` 并同步写 stdout；敏感键掩码 |
 | `_enrich_item` / `build_state` | `server.py` | 给 fridge 附 `expiry`、task 附 `due`；`build_state` 另附 `summary` |
-| `FamilyBoardServer` / `Handler` | `server.py` | 服务实例持有 `db_path`、`logger`；`Handler._dispatch` 统一路由、错误映射、按真实状态码写日志；`_prepare_body` 预读/限制请求体，无法安全消费时回 400 + `Connection: close`；`_parse_id` 仅接受 ASCII 十进制数字 |
+| `FamilyBoardServer` / `Handler` | `server.py` | 服务实例持有 `db_path`、`logger`；`Handler.timeout = 30` 空闲超时；`Handler._dispatch` 统一路由、错误映射、按真实状态码写日志；`_prepare_body` 预读/限制请求体，无法安全消费时回 400 + `Connection: close`；`_parse_id` 仅接受 ASCII 十进制数字 |
 | `make_server(db_path, host, port, logger)` | `server.py` | 初始化 DB 并返回 `FamilyBoardServer`（`port=0` 可用于测试） |
 | `main(argv)` | `server.py` | CLI：`--host`（默认 `0.0.0.0`）、`--port`（默认 `8130`）、`--db`（默认 `data/family_board.db`）、`--log-dir` |
 | `loadState` / `doLoad` / `applyState` / `render` | `app.js` | 串行化状态刷新链；只重绘列表/摘要/徽标 |
@@ -88,7 +88,7 @@ sequenceDiagram
 
 - **状态刷新串行化**：`loadState` 把 `doLoad` 串到 `stateChain` 上依次执行；写操作后调用 `loadState` 会排在在途轮询之后重新拉取，避免旧响应覆盖新数据；`doLoad` 在 `pendingOps > 0` 时跳过。
 - **状态保护**：`render()` 只操作 `#taskList` / `#doneList` / `#fridgeList` / 摘要 / chip 等动态容器；`#modalBody` 由 `openModal` / `closeModal` 单独管理，轮询不重绘。
-- **离线处理**：`api()` 捕获 `fetch` 异常或超时（`AbortController` 8s）→ `setOnline(false)` 显示 `#offlineBanner`（人话 + 重试）；任一次成功请求 `setOnline(true)` 自动隐藏。
+- **离线处理**：`api()` 捕获 `fetch` 异常或超时（`AbortController` 8s，错误带 `isNetwork=true`）→ `setOnline(false)` 显示 `#offlineBanner`（人话 + 重试）；收到任何 HTTP 响应（含 4xx/5xx）即 `setOnline(true)` 自动隐藏（服务可达，业务错误走 toast）。
 
 ## 4. HTTP API
 
@@ -116,11 +116,11 @@ sequenceDiagram
 | `ConflictError`（成员重名） | `409` |
 | 其他异常 | `500 {"error": "服务器内部错误"}`，并写 ERROR 日志（含 `stack_trace`） |
 
-所有请求在派发前由 `_prepare_body` 处理 body，避免早返回 4xx 时在 keep-alive 连接上残留未读字节：`Content-Length` 正常时（含 GET 带 body）先读完再路由；`Content-Length` 非法、为负或 `Transfer-Encoding` 非 `identity`（如 `chunked`）时回 `400` 并关闭连接；`Content-Length > 64KiB` 时若 ≤ 1MiB 先读完丢弃再回 `400`，否则直接回 `400`，两种情况都带 `Connection: close` 并关闭连接。
+所有请求在派发前由 `_prepare_body` 处理 body，避免早返回 4xx 时在 keep-alive 连接上残留未读字节：`Content-Length` 必须至多一个且为非空 ASCII 纯十进制数字（含 GET 带 body 时先读完再路由）；所有 `Transfer-Encoding`（含 `chunked`/`identity`）、重复/非法/空 `Content-Length` 一律回 `400` 并关闭连接；`Content-Length > 64KiB` 时若 ≤ 1MiB 先读完丢弃再回 `400`，否则直接回 `400`，两种情况都带 `Connection: close` 并关闭连接。
 
 ## 5. 数据模型（SQLite）
 
-迁移：`_ensure_schema` 读取 `PRAGMA user_version`，`< 1` 时执行 `_migrate_v1`（`CREATE TABLE IF NOT EXISTS ...` + `PRAGMA user_version = 1`），幂等。每个 `_migrate_vN` 只写自己的版本号 `PRAGMA user_version = N`，后续新增 `_migrate_v2` 时在 `_ensure_schema` 逐级判断，避免新库跳过中间迁移。每连接 `PRAGMA foreign_keys = ON`。
+迁移：`_ensure_schema` 读取 `PRAGMA user_version`，按 `_MIGRATIONS` 映射 `range(version + 1, SCHEMA_VERSION + 1)` 逐级执行；`_migrate_v1` 建表（`CREATE TABLE IF NOT EXISTS ...`）并写 `PRAGMA user_version = 1`，幂等。每个 `_migrate_vN` 只写自己的版本号 `PRAGMA user_version = N`；后续新增 `_migrate_v2` 时递增 `SCHEMA_VERSION` 并登记到 `_MIGRATIONS`，不会跳步。每连接 `PRAGMA foreign_keys = ON`。
 
 **`members`**
 
