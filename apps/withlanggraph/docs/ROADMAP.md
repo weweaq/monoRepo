@@ -6512,3 +6512,19 @@ stub 消除，另把自己写的 600 条事件窗口用例缩到 20 条。
 **偏差说明**：本条目为体检补记（提交当时未附路书记录），仅补文档，未改代码。
 
 **待办更新**：不变。
+
+### 2026-12-27 · 修复补录测试跨日失效（日期改为相对今天）
+
+**背景**：例行全仓门禁出现 1 failed：`test_backfill_health.py::test_backfill_range_writes_jsonl_and_detail` 把补录日期写死为 `2026-09-08`/`2026-09-09`，距 2026-12-27 已 110 天，超过 `write_pack_detail` 的 90 天详情保留期；写前的 `_cleanup_pack_detail` 把刚写下的日期目录清掉，断言找不到 `_A.md`/`_B.md`。业务清理逻辑符合 90 天保留期设计，坏的是测试对 wall clock 的依赖。
+
+**已完成**：`test_backfill_health.py` 的区间用例改为相对今天取过去两天（`today-2`、`today-1`），jsonl 日期/内容断言同步用变量日期；同时删掉原来恒真的 `... or True` 断言，改为断言 `_A.md` 正文确实含对应日期。只改测试，未改业务代码。
+
+**实测验证**：
+
+- 修复前全仓：**1 failed, 2366 passed, 4 skipped**（422.84s）
+- 修复后单文件：`test_backfill_health.py -q` → **6 passed**（0.93s）
+- 修复后全仓：**2372 passed, 4 skipped, 3 warnings**（183.26s）；`ruff check apps packages tests` → All checks passed!
+
+**偏差说明**：无接口/数据流变更，不再依赖固定日期；tech 与架构图无需改。
+
+**待办更新**：不变。
