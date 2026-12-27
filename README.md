@@ -74,6 +74,7 @@ mono/
 ## 文档索引
 
 - [AGENTS.md](AGENTS.md) — 全仓强制规则
+- [docs/next-steps.md](docs/next-steps.md) — 跨项目待办与下一步优先级（2026-12-27 快照）
 - [docs/monorepo-guide.md](docs/monorepo-guide.md) — 建仓指导与迁移路线图（本仓库的立仓依据）
 - [docs/decisions/ADR-0001-uv-workspace.md](docs/decisions/ADR-0001-uv-workspace.md) — 为什么选 uv workspace
 - [docs/template-package/](docs/template-package/) — 新成员包模板
