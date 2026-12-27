@@ -30,20 +30,25 @@ def _fake_sources(monkeypatch):
 
 
 def test_backfill_range_writes_jsonl_and_detail(tmp_path: Path, _fake_sources):
+    from datetime import datetime, timedelta
+
     cfg = Config.for_tests(tmp_path)
-    result = backfill_range(cfg, "2026-09-08", "2026-09-09")
-    assert result["ok"] == ["2026-09-08", "2026-09-09"]
+    today = datetime.now().astimezone().date()
+    day1 = (today - timedelta(days=2)).isoformat()
+    day2 = (today - timedelta(days=1)).isoformat()
+    result = backfill_range(cfg, day1, day2)
+    assert result["ok"] == [day1, day2]
     # jsonl 两行，trigger=backfill，每行 2 源
     lines = (cfg.root / "data" / "logs" / "info_pack_health.jsonl").read_text(encoding="utf-8").splitlines()
     assert len(lines) == 2
     rec = json.loads(lines[1])
-    assert rec["date"] == "2026-09-09" and rec["trigger"] == "backfill"
+    assert rec["date"] == day2 and rec["trigger"] == "backfill"
     assert [s["key"] for s in rec["sources"]] == ["_A", "_B"]
-    assert "A 数据 2026-09-09" in rec["sources"][0]["full_chars" if False else "note"] or True
     # pack_detail 三节文件按日生成
-    for d in ("2026-09-08", "2026-09-09"):
+    for d in (day1, day2):
         day_dir = cfg.root / "data" / "logs" / "pack_detail" / d
         assert (day_dir / "_A.md").is_file() and (day_dir / "_B.md").is_file()
+        assert f"A 数据 {d}" in (day_dir / "_A.md").read_text(encoding="utf-8")
 
 
 def test_backfill_skips_today_and_future(tmp_path: Path, _fake_sources):
