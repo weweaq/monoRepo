@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import socket
+import threading
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -39,6 +40,7 @@ _PATCH_ITEM_KEYS = (
     "status",
     "actor_id",
 )
+_VOICE_SPEAK_LOCK = threading.Lock()
 
 
 def _enrich_item(item: dict, today: str | None = None) -> dict:
@@ -169,6 +171,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             self._send_json(build_state(self.server.db_path))
             return 200
+        if path == "/api/voice/summary":
+            from . import voice
+
+            text = voice.build_voice_summary(build_state(self.server.db_path))
+            self._send_json({"text": text, "chars": len(text), "max_chars": voice.MAX_SPEAK_CHARS})
+            return 200
         if path in _STATIC_FILES:
             self._serve_static(path)
             return 200
@@ -194,6 +202,30 @@ class Handler(BaseHTTPRequestHandler):
             )
             self._send_json({"item": _enrich_item(item)}, 201)
             return 201
+        if path == "/api/voice/speak":
+            from . import voice
+
+            data = self._read_json()
+            raw_text = data.get("text")
+            if not isinstance(raw_text, str) or not raw_text.strip():
+                raise ValidationError("请先输入要播报的文字")
+            text = raw_text.strip()
+            if len(text) > voice.MAX_SPEAK_CHARS:
+                raise ValidationError(f"播报文字不能超过 {voice.MAX_SPEAK_CHARS} 字")
+            try:
+                with _VOICE_SPEAK_LOCK:
+                    voice.speak_text(text)
+            except voice.VoiceError as exc:
+                self.server.logger.log(
+                    "WARNING",
+                    "voice",
+                    "小度语音播报失败",
+                    context={"error": str(exc)[:300]},
+                )
+                self._send_json({"error": str(exc)}, 502)
+                return 502
+            self._send_json({"ok": True, "chars": len(text)}, 200)
+            return 200
         raise NotFoundError("接口不存在")
 
     def _route_patch(self, path: str) -> int:

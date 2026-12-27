@@ -124,14 +124,14 @@
     status.classList.toggle("offline", !next);
   }
 
-  async function api(method, path, body) {
+  async function api(method, path, body, timeoutMs = 8000) {
     const opts = { method, headers: {} };
     if (body !== undefined) {
       opts.headers["Content-Type"] = "application/json";
       opts.body = JSON.stringify(body);
     }
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     opts.signal = controller.signal;
     let resp;
     try {
@@ -508,6 +508,86 @@
     saveBtn.type = "submit";
     actions.append(cancelBtn, saveBtn);
     return { node: actions, saveBtn };
+  }
+
+  function openVoiceModal() {
+    const form = el("form", "form-grid");
+    const hint = el("p", "hint", "会通过小度语音播报。最多 500 字；请确认周围环境适合外放。");
+    const textarea = el("textarea", "text-input");
+    textarea.rows = 7;
+    textarea.disabled = true;
+    textarea.placeholder = "正在生成今日摘要…";
+    textarea.setAttribute("aria-label", "小度语音播报文字");
+    const count = el("p", "hint voice-count", "正在生成今日摘要…");
+    form.append(hint, labeled("播报文字", textarea), count);
+    const { node: actions, saveBtn } = buildActions("取消", "发送播报");
+    form.appendChild(actions);
+
+    let maxChars = 500;
+    let sending = false;
+    const charCount = () => Array.from(textarea.value).length;
+    const updateCount = () => {
+      const n = charCount();
+      count.textContent = `${n} / ${maxChars} 字`;
+      count.classList.toggle("over", n > maxChars);
+      saveBtn.disabled = sending || n === 0 || n > maxChars;
+    };
+    textarea.addEventListener("input", updateCount);
+    saveBtn.disabled = true;
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const text = textarea.value.trim();
+      const n = Array.from(text).length;
+      if (!n) {
+        toast("请先输入要播报的文字", "error");
+        textarea.focus();
+        return;
+      }
+      if (n > maxChars) {
+        toast(`播报文字不能超过 ${maxChars} 字`, "error");
+        textarea.focus();
+        return;
+      }
+      sending = true;
+      textarea.disabled = true;
+      saveBtn.textContent = "发送中…";
+      updateCount();
+      try {
+        const data = await api("POST", "/api/voice/speak", { text }, 60000);
+        closeModal();
+        toast(`已发送到小度（${data.chars} 字）`);
+      } catch (err) {
+        toast(err.message || "小度语音播报失败", "error");
+        sending = false;
+        textarea.disabled = false;
+        saveBtn.textContent = "发送播报";
+        updateCount();
+        textarea.focus();
+      }
+    });
+
+    const wrap = el("div", "modal-content");
+    wrap.appendChild(form);
+    openModal("小度语音播报", wrap);
+
+    api("GET", "/api/voice/summary")
+      .then((data) => {
+        if (!textarea.isConnected) return;
+        maxChars = Number(data.max_chars) || 500;
+        textarea.value = data.text || "";
+        textarea.disabled = false;
+        textarea.placeholder = "输入要播报的文字";
+        updateCount();
+        textarea.focus();
+      })
+      .catch((err) => {
+        if (!textarea.isConnected) return;
+        textarea.disabled = false;
+        textarea.placeholder = "可以在这里手动输入播报文字";
+        updateCount();
+        toast(err.message || "读取今日摘要失败", "error");
+      });
   }
 
   // ---------- task / fridge forms ----------
@@ -920,6 +1000,14 @@
     $("membersBtnMobile").addEventListener("click", () => {
       hideMoreMenu();
       renderMembersModal();
+    });
+    $("voiceBtn").addEventListener("click", () => {
+      hideMoreMenu();
+      openVoiceModal();
+    });
+    $("voiceBtnMobile").addEventListener("click", () => {
+      hideMoreMenu();
+      openVoiceModal();
     });
     $("moreBtn").addEventListener("click", () => {
       const menu = $("moreMenu");

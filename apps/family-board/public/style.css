@@ -861,6 +861,17 @@ textarea.text-input {
   font-size: 14px;
 }
 
+.voice-count {
+  margin-top: -4px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.voice-count.over {
+  color: var(--red-ink);
+  font-weight: 600;
+}
+
 /* ---------- members / actor ---------- */
 .member-add-form {
   display: flex;

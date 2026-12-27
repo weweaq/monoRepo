@@ -419,3 +419,72 @@ def test_unicode_digit_id_returns_404_not_500(app: SimpleNamespace) -> None:
 
     assert raw.count(b"HTTP/1.1 404") == 1
     assert b"500" not in raw
+
+
+def test_voice_summary_endpoint_prefills_current_summary(app: SimpleNamespace) -> None:
+    status, body = call(app.base, "GET", "/api/voice/summary")
+    assert status == 200
+    assert body["max_chars"] == 500
+    assert body["chars"] == len(body["text"])
+    assert "家庭看板" in body["text"]
+
+    call(
+        app.base,
+        "POST",
+        "/api/items",
+        {"kind": "fridge", "title": "牛奶", "expires_on": today_plus(3)},
+    )
+    status, body = call(app.base, "GET", "/api/voice/summary")
+    assert status == 200
+    assert "牛奶还有3天到期" in body["text"]
+
+
+def test_voice_speak_endpoint_calls_mcp_once_and_trims(app: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    from family_board import voice
+
+    calls: list[str] = []
+    monkeypatch.setattr(voice, "speak_text", lambda text, **kwargs: calls.append(text) or "文本发送成功")
+    status, body = call(app.base, "POST", "/api/voice/speak", {"text": "  牛奶还有三天到期  "})
+    assert status == 200
+    assert body == {"ok": True, "chars": 8}
+    assert calls == ["牛奶还有三天到期"]
+
+
+def test_voice_speak_endpoint_validates_text_without_calling_mcp(
+    app: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from family_board import voice
+
+    calls: list[str] = []
+    monkeypatch.setattr(voice, "speak_text", lambda text, **kwargs: calls.append(text))
+    for payload in ({}, {"text": None}, {"text": "   "}):
+        status, body = call(app.base, "POST", "/api/voice/speak", payload)
+        assert status == 400
+        assert "请先输入" in body["error"]
+    status, body = call(app.base, "POST", "/api/voice/speak", {"text": "字" * 501})
+    assert status == 400
+    assert "500" in body["error"]
+    assert calls == []
+
+
+def test_voice_speak_endpoint_maps_voice_error_to_502(app: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    from family_board import voice
+
+    def fail(text: str, **kwargs: object) -> str:
+        raise voice.VoiceError("未找到 mcporter")
+
+    monkeypatch.setattr(voice, "speak_text", fail)
+    status, body = call(app.base, "POST", "/api/voice/speak", {"text": "测试"})
+    assert status == 502
+    assert "未找到 mcporter" in body["error"]
+
+
+def test_voice_ui_hooks_are_served(app: SimpleNamespace) -> None:
+    with urllib.request.urlopen(app.base + "/", timeout=5) as resp:
+        html = resp.read().decode("utf-8")
+    assert 'id="voiceBtn"' in html
+    assert 'id="voiceBtnMobile"' in html
+    with urllib.request.urlopen(app.base + "/app.js", timeout=5) as resp:
+        script = resp.read().decode("utf-8")
+    assert "openVoiceModal" in script
+    assert "/api/voice/speak" in script
