@@ -1,5 +1,6 @@
 %% family-board 应用架构图（单一真源，节点可回溯源码符号）
 %% 数据流: 浏览器 → HTTP API → db.py → SQLite；到期/截止信息由 domain.py 纯函数计算
+%% 可选语音: voice.main → build_state/build_voice_summary → speak_text → mcporter → 小度 MCP
 
 flowchart LR
     subgraph Frontend["apps/family-board/public (原生 JS 单页)"]
@@ -18,6 +19,14 @@ flowchart LR
     subgraph Logging["apps/family-board/src/family_board/logger.py"]
         LOG["JsonlLogger.log"]
     end
+
+    subgraph Voice["voice.py 小度语音摘要（可选 CLI）"]
+        VM["voice.main"]
+        VB["build_voice_summary"]
+        VS["speak_text → _call_mcporter"]
+    end
+
+    XIAODU["mcporter → 小度官方 MCP<br/>xiaodu_speak（外部；需互联网与授权）"]
 
     subgraph Domain["domain.py 纯函数"]
         EXP["expiry_info"]
@@ -46,10 +55,17 @@ flowchart LR
     H --> LOG
     MAKE --> H
     MAKE --> MIG
+    VM -->|"build_state(db)"| STATE
+    STATE -->|"today / members / items"| VB
+    VB -->|"≤500 字摘要"| VS
+    VM -->|"--text 直接发送"| VS
+    VS -->|"xiaodu_speak"| XIAODU
 
     classDef entry fill:#eef2ff,stroke:#6366f1;
     classDef core fill:#fff7ed,stroke:#f97316;
     classDef store fill:#ecfdf5,stroke:#10b981;
-    class IDX,MAKE entry;
-    class APP,FORM,H,STATE,STATIC,EXP,DUE,SUM core;
+    classDef ext fill:#f8fafc,stroke:#94a3b8;
+    class IDX,MAKE,VM entry;
+    class APP,FORM,H,STATE,STATIC,EXP,DUE,SUM,VB,VS core;
     class DBAPI,MIG,TBL,LOG store;
+    class XIAODU ext;

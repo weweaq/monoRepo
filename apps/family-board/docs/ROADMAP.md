@@ -5,6 +5,9 @@
 - [x] 设计稿经独立 agent 从用户视角审视（8 条阻塞问题修订后复审 PASS，2026-12-27）
 - [x] MVP 落地：DB 内核 + 到期纯函数、HTTP 服务 + JSONL 日志、移动优先前端、测试、R5 三处文档
 - [x] 接入 dev-console 受管服务（`services.json`，端口 8130，需重启 dev-console 生效）
+- [x] 小度语音摘要固化（`family_board.voice` → 官方 MCP `xiaodu_speak`，2026-12-27）
+- [ ] 每日/早晚定时调用小度语音摘要（时间待用户决定；本批未创建定时任务）
+- [ ] 可选：轮询 `xiaodu_list_device_history` 采集语音交互文本（只读，非实时流；待用户决定是否做）
 - [ ] 真机手机（同局域网 WiFi）实测打开与读写（浏览器自动化已过 375px，真机待验）
 - [ ] 出门前「复制清单成文字」（v1 非目标；解决在外购物时局域网打不开的问题）
 - [ ] 后续可选：重复任务、首页/标签页过期提醒、成员头像、二维码地址卡片
@@ -70,3 +73,29 @@
 **复审结论**：安全与代码质量两位原检视 agent 复核均为 `<verdict>PASS</verdict>`、无阻塞问题；3 条阻塞问题确认关闭。
 
 **待办更新**：检视闭环完成（检视 → 修复 → 复审 PASS）；上一节待办不变。
+
+### 2026-12-27 · 小度语音摘要固化（官方智能终端 MCP）
+
+**背景**：用户实测小度语音播报可用，要求固化后续使用。此前同一轮为找常亮屏替代，用官方 MCP 对在线的小度智能屏 Mini（XD-SDD04-2401，设备名“管家”）测过：`xiaodu_open_web_page`（局域网 + 公网 URL）、`push_resource_to_xiaodu`（图片/本地 MP4）、带链接设备通知在这台机器上都没有画面；`xiaodu_speak` 实测可完整播报 491 字，766 字被拒（“文本长度超限，请输入长度500字符以内的文本”）。因此只固化语音，不把屏幕展示写成已支持。
+
+**已完成**：
+
+- 新增 `src/family_board/voice.py`：`build_voice_summary` 从 `build_state` 结果生成 ≤500 字符摘要（食材过期/今天到期/1–3 天内，待办逾期/今天截止/1–3 天内；同档按距今天数、食材先于待办、id 排序）；只列紧急项标题，无日期/远期/已完成不列标题，只计总数；超预算从尾部删项并报“另有 N 项未播报，请打开家庭看板查看”
+- `select_online_device` 选唯一在线设备（多台需 `--device` 名称）；`speak_text` 先校验 ≤500 字，再经 `mcporter call xiaodu.xiaodu_speak` 播报；**以返回文本含 `文本发送成功` 为成功**（超限时官方仍可能 `isError=false`，只在文本里报错）
+- CLI：`python -m family_board.voice --dry-run`（只打印）/ 默认从 SQLite 生成并播报 / `--text "..."` / `--device 名称` / `--db`；`pyproject.toml` 增 `family-board-voice` 入口（下次 sync 后生成）。token 只在仓库外 mcporter 配置；不新增 Python 依赖、不新增 DB 表、不自动建定时任务
+- `tests/test_voice.py` 9 例：空看板、紧急项文案与排序、排除已完成/远期/无日期标题、500 字硬上限与省略提示、设备选择、成功判据、超长先行拒绝、CLI dry-run
+- 三处文档同步：README（用法与边界）、`family-board-tech.md`（§1/§2/§3.1/§9/§10）、`architecture-flow.mmd`（新增 Voice 子图、`build_voice_summary`/`speak_text`/`main` 节点与 `mcporter→xiaodu_speak` 外部节点）；AGENTS 的 2.5 与代码地图同步。小图按 codemap 自检三档：节点/连线均能回溯源码（外部节点标注 mcporter），无 UNVERIFIED
+
+**实测验证**：
+
+- `uv run --no-sync --package family-board pytest apps/family-board/tests -q` → **49 passed**（2.15s）
+- `uv run --no-sync ruff check apps packages tests` → All checks passed!；`git diff --check` 通过
+- 全仓 `uv run --no-sync --all-packages pytest -q` → **2421 passed, 4 skipped, 3 warnings**（120.46s）
+- `python -m family_board.voice --dry-run`（当前空库）→ `家庭看板，12月27日。目前没有待办，冰箱里也没有记录。`
+- `python -m family_board.voice --text "家庭看板语音播报已接通，以后可以按摘要播报今天的事项。"` → CLI 打印“小度语音播报已发送（27 字）”，MCP 返回 `文本发送成功`；同一 `xiaodu_speak` 的 491 字长播报已由用户确认从第 1 段听到第 10 段
+
+**反向能力结论（未固化代码）**：官方 `xiaodu_list_device_history` 可只读查询最近 50 条交互的 query/reply（按 `trigger=voice` 过滤用户语音），适合轮询“刚刚说了什么”，不是实时音频流。尝试 `xiaodu_record_audio`（15s）时任务失败 `rtc_get_media_failed (exit_code 252)`，且用户收到一通小度来电；**已停止调用，不封装进本模块**，并把“不要调用 record_audio”写进 README/AGENTS/tech。
+
+**偏差说明**：需要互联网与百度 OAuth 授权（用本机 mcporter 配置），不是局域网离线功能；摘要文本会经百度云端。`family-board-voice` 入口需下次 sync 后生效，当前用 `python -m family_board.voice` 即可；未动 dev-console 的用户未提交 WIP。
+
+**待办更新**：顶部新增已完成的语音固化一条、待用户决定的定时播报和可选历史轮询两条；其余待办不变。

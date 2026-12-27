@@ -34,6 +34,30 @@ uv run --package family-board python -m family_board
 - **成员管理**：不强制添加成员；只填名字即可添加（颜色自动分配），可改名/换色/删除；删除前确认会写明「名下 N 个条目将变为未分配（全家），历史完成人不再显示」。
 - **多端同步**：每 10 秒轮询 + 回到页面立即刷新；弹窗与快捷输入正在填写时不会被后台刷新覆盖或关闭。连不上服务时显示人话横幅「连不上看板，请确认电脑上的看板服务已启动」+ 重试。
 
+## 小度语音摘要（可选）
+
+`family_board.voice` 直接读取同一个 SQLite，生成一条 **不超过 500 字符**的“今天要紧事”摘要，再通过**小度官方智能终端 MCP** 的 `xiaodu_speak` 让已授权的设备播报。实测小度智能屏 Mini（XD-SDD04-2401）可以完整播报 491 字；766 字会被接口拒绝（“请输入长度500字符以内的文本”）。
+
+这条路径需要**互联网 + 百度账号授权**，摘要文字会经百度云端，不是家庭局域网的离线功能。token 由本机 `mcporter` 保存在用户目录（不在仓库里）；本机 2026-12-27 已完成授权。换机/换号时需先在 [小度 MCP 控制台](https://dueros.baidu.com/dbp/mcp/console) 重新授权，并配置 `mcporter` 的 `xiaodu` server（可用 `mcporter list` 检查是否为 healthy）。
+
+先看会说什么，不调用小度：
+
+```powershell
+uv run --package family-board python -m family_board.voice --dry-run
+```
+
+确认后播报（多台在线时用 `--device 设备名` 指定）：
+
+```powershell
+uv run --package family-board python -m family_board.voice
+# 临时播报自己的话（≤500 字），不读看板：
+uv run --package family-board python -m family_board.voice --text "小度，今晚十点提醒我关火"
+```
+
+摘要的播报优先级：已过期 / 今天到期 / 1–3 天内到期的食材 → 已逾期 / 今天截止 / 1–3 天内到期的未完成待办；超过 500 字会自动截短并提示打开看板看明细。已完成待办不播，远期/无日期条目只计入总数。命令行入口 `family-board-voice` 已写进 `pyproject.toml`，下次同步依赖后可用。可以用 Windows 任务计划程序在每天早晚调用上面命令；本项目**不自动创建任何定时任务**。
+
+关于“反向采集”：官方 MCP 的 `xiaodu_list_device_history` 可以只读查询最近交互（最多 50 条，含 `trigger=voice` 的问题与回复），可用于轮询“刚刚对小度说了什么”，不是实时音频流。**不要调用 `xiaodu_record_audio`**：本机 Mini 实测 RTC 录音失败并意外触发了一通小度来电；历史查询已够用。
+
 ## 数据、日志与 dev-console
 
 - 数据库：`apps/family-board/data/family_board.db`（gitignored，说明见 [data/README.md](data/README.md)）
@@ -43,7 +67,7 @@ uv run --package family-board python -m family_board
 ## 边界
 
 - 仅家庭内网使用，**无鉴权**；不承诺超市/路上等外网访问（非目标见设计稿）
-- 不做推送、不做重复任务、不做购物清单独立模块、不做离线编辑与冲突合并
+- 不做网页/手机系统推送、不做重复任务、不做购物清单独立模块、不做离线编辑与冲突合并；小度语音摘要另走可选 CLI（依赖互联网与百度授权）
 - 设计稿与实施计划：`docs/superpowers/specs/2026-12-27-family-board-design.md`、`docs/superpowers/plans/2026-12-27-family-board.md`
 
 ## 测试

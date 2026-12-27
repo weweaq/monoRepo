@@ -32,6 +32,13 @@
 - dev-console 受管条目在 `apps/dev-console/services.json`：端口 8130 唯一，`match=["family_board","--port 8130"]`，`cwd=apps/family-board`，用 `.venv\Scripts\pythonw.exe -m family_board --host 0.0.0.0 --port 8130`；改 `services.json` 需重启 dev-console 生效
 - 运行时数据在 `data/`、日志在 `logs/`，均 gitignored；`data/README.md` 入库
 
+### 2.5 小度语音摘要（可选 CLI）
+- `voice.py` 直接读 SQLite（`build_state(db)`）生成摘要，通过本机 `mcporter` 调小度官方智能终端 MCP 的 `xiaodu_speak`；**token 只在仓库外的 mcporter 配置里，不进仓库/日志/环境文件**
+- 小度接口上限 **500 字符**；超限时 MCP 仍可能 `isError=false` 只在文本里报错，因此 `speak_text` 必须以返回文本含 `文本发送成功` 为成功
+- 摘要只列紧急食材/待办；无日期、远期及已完成条目不列标题，截短时提示打开看板。改动摘要口径需同步 `tests/test_voice.py` 与 tech
+- 需要互联网和授权，不是局域网离线推送；不自动建定时任务
+- 反向查看只用只读 `xiaodu_list_device_history`（最近 50 条，可能延迟，不是实时流）；**不要调用 `xiaodu_record_audio`**——本机 Mini 实测失败且会意外触发小度来电
+
 ## 3. 代码地图
 
 | 符号 | 类型 | 位置 | 作用 |
@@ -45,6 +52,7 @@
 | `make_server` / `main` | fn | `src/family_board/server.py` | 创建 `FamilyBoardServer`、CLI 入口（默认 0.0.0.0:8130） |
 | `Handler` | class | `src/family_board/server.py` | 路由 `/api/*` 与静态前端，统一错误映射与日志 |
 | `build_state` / `_enrich_item` | fn | `src/family_board/server.py` | 给条目附加 `expiry` / `due` 并生成 `summary` |
+| `build_voice_summary` / `_candidates` / `select_online_device` / `speak_text` / `main` | fn | `src/family_board/voice.py` | ≤500 字语音摘要、选择在线设备并通过 mcporter 调 `xiaodu_speak`；CLI 支持 `--dry-run/--text/--device/--db` |
 | `loadState` / `render` / `mutate` | fn | `public/app.js` | 串行状态刷新、分区渲染、带 pendingOps 的请求 |
 | `openTaskModal` / `openFridgeModal` / `renderMembersModal` / `openActorModal` | fn | `public/app.js` | 表单、成员管理、我是谁/换人弹窗 |
 | `askConfirm` / `toast` | fn | `public/app.js` | 统一确认弹窗与轻提示 |
@@ -53,11 +61,11 @@
 
 ```
 family-board/
-├── pyproject.toml        # workspace 成员 + [project.scripts] family-board
+├── pyproject.toml        # workspace 成员 + [project.scripts] family-board / family-board-voice
 ├── .gitignore            # data/*（保留 README）+ logs/
-├── src/family_board/     # __init__ / domain / db / logger / server / __main__
+├── src/family_board/     # __init__ / domain / db / logger / server / voice / __main__
 ├── public/               # index.html / style.css / app.js（原生零构建）
-├── tests/                # test_expiry / test_db / test_logger / test_server
+├── tests/                # test_expiry / test_db / test_logger / test_server / test_voice
 ├── data/                 # 运行时 SQLite（gitignored，留 README）
 ├── docs/                 # ROADMAP.md / family-board-tech.md / architecture-flow.mmd
 └── AGENTS.md             # 本文件
@@ -67,6 +75,7 @@ family-board/
 
 ```powershell
 uv run --package family-board family-board
+uv run --package family-board python -m family_board.voice --dry-run
 uv run --no-sync pytest apps/family-board/tests -q
 uv run --no-sync ruff check apps/family-board
 # 访问: http://127.0.0.1:8130/ （局域网 http://<电脑IP>:8130/）
