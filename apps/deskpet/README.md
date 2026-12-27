@@ -98,6 +98,8 @@ Invoke-RestMethod http://127.0.0.1:8124/observe
 
 deskpet 只消费这个结果，不做识脸。sidecar 或 face_console 不可达时 `/observe` 返回 503，桌宠保持原状态继续运行。
 
+识别 polling 偶发漏检（单帧无人）时，sidecar 在 `presence_hold_seconds`（默认 3.0s）窗口内沿用最近一次「有人」的结果，避免桌宠被逐帧闪断；超过窗口或从未检测到有人则回落为无人。该值在 `sidecar.json` 里可调。
+
 ## 测试
 
 ```powershell

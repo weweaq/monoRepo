@@ -172,3 +172,20 @@
 **偏差说明**：不改配置键名、数据结构、架构节点；`architecture-flow.mmd` 的 `DEC → MP` 边不变。本机 `reactions.json` 仍未配音乐路径，实际听感验证待填歌后进行。
 
 **待办更新**：不变；本批未提交改动在 2026-12-27 收尾并提交。
+
+### 2026-12-27 · 补齐 11-07 体检三条小尾巴（presence hold 文档 + 测试断言）
+
+**背景**：`docs/next-steps.md` P2 列出的 11-07 体检遗留：`test_face_observe.py` 的配置默认值断言缺 `threshold`/`jpeg_quality`/`presence_hold_seconds` 三项；`test_presence_event_is_frozen` 只断言字段取值未断言写入抛 `FrozenInstanceError`；`README.md` 未提 presence hold 机制。
+
+**已完成**：
+
+- `tests/test_face_observe.py`：`test_load_config_applies_defaults` 补 `threshold=0.68`、`jpeg_quality=85`、`presence_hold_seconds=3.0` 三条断言
+- `tests/test_ports.py`：`test_presence_event_is_frozen` 补 `pytest.raises(FrozenInstanceError)`（写 `ev.faces = 2`）
+- `README.md` 识别 sidecar 节补 presence hold 说明（窗口内沿用最近一次有人结果，超窗回落无人）
+- `docs/deskpet-tech.md` §9 `test_ports.py` 行同步为已断言 `FrozenInstanceError`
+
+**实测验证**：`uv run --no-sync --package deskpet pytest apps/deskpet/tests -q` → **53 passed**（0.77s）；`uv run --no-sync ruff check apps/deskpet` → All checks passed!
+
+**偏差说明**：仅测试断言与文档，未改 `face_observe.py` / `ports.py` 源码与默认值；无接口/数据流变化，`architecture-flow.mmd` 无需改。
+
+**待办更新**：11-07 体检三条小尾巴关闭。
