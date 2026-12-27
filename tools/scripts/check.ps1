@@ -5,6 +5,9 @@
 # --extra qq keeps gacore's run-time dep qq-botpy installed. Without it, sync
 # drops the extra from the env and gacore's QQ bot fails to start at next run
 # (see apps/withlanggraph/docs/ROADMAP.md "qq-botpy extra not installed in gate env").
+# --extra vector keeps the vector deps (huggingface_hub / sentence_transformers)
+# installed; both extras must be listed together or uv prunes the omitted one
+# (see apps/withlanggraph/AGENTS.md pitfall 16).
 
 param(
     [switch]$Fix
@@ -13,7 +16,7 @@ param(
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 Set-Location $repoRoot
 
-uv sync --all-packages --extra qq
+uv sync --all-packages --extra qq --extra vector
 if ($LASTEXITCODE -ne 0) {
     Write-Host "[check] uv sync failed" -ForegroundColor Red
     exit $LASTEXITCODE
