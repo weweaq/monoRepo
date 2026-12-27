@@ -109,6 +109,18 @@
       "match": ["face_console\\app.py"],
       "notes": "本地人脸识别管理台（摄像头实时画框/认人、人脸库增删、注册、重建）；数据在 GenericAgent/face_db + PostgreSQL deepface 库。解释器必须是 base conda（envs\\deepface 缺 fastapi/psycopg）；DEEPFACE_POSTGRES_URI 由 face_console/.env 自动加载，不写这里。模型加载约 30-40s，启动后稍等再开页面",
       "frontend": "http://127.0.0.1:7861/"
+    },
+    {
+      "id": "family-board",
+      "name": "家庭共用看板 (family-board)",
+      "ports": [8130],
+      "cwd": "D:\\AAAmyPrj\\github\\myrepos\\mono\\apps\\family-board",
+      "env": {},
+      "interpreter": "D:\\AAAmyPrj\\github\\myrepos\\mono\\.venv\\Scripts\\pythonw.exe",
+      "args": ["-m", "family_board", "--host", "0.0.0.0", "--port", "8130"],
+      "match": ["family_board", "--port 8130"],
+      "notes": "家庭共用看板（成员待办 + 冰箱食材保质期，stdlib only）：绑定 0.0.0.0:8130 供同局域网手机/电脑访问；SQLite 在 apps/family-board/data/family_board.db，日志在 apps/family-board/logs/<runstamp>/app.jsonl（stdout 同步输出供仪表盘查看）；无鉴权，仅限家庭内网",
+      "frontend": "http://127.0.0.1:8130/"
     }
   ]
 }
