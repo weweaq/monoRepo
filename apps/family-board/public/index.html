@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#fbf6ec">
+  <title>家庭看板</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">🏠</span>
+        <h1>家庭看板</h1>
+      </div>
+      <div class="top-actions">
+        <span id="connStatus" class="conn-status">连接中…</span>
+        <button id="meBtn" class="chip me-chip" type="button" title="我是谁 / 换人">我是谁</button>
+        <button id="refreshBtn" class="btn ghost desktop-only" type="button">刷新</button>
+        <button id="membersBtn" class="btn ghost desktop-only" type="button">成员管理</button>
+        <button id="moreBtn" class="btn ghost mobile-only" type="button" aria-haspopup="true" aria-expanded="false">更多</button>
+      </div>
+    </div>
+    <div id="moreMenu" class="more-menu" hidden>
+      <button id="refreshBtnMobile" type="button">刷新</button>
+      <button id="membersBtnMobile" type="button">成员管理</button>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div id="offlineBanner" class="offline-banner" role="alert" hidden>
+      <span class="offline-text">连不上看板，请确认电脑上的看板服务已启动</span>
+      <button id="retryBtn" class="btn small" type="button">重试</button>
+    </div>
+
+    <div class="summary-bar" id="summaryBar">
+      <button id="fridgeSummaryBtn" class="summary-fridge" type="button" title="跳到冰箱区">
+        <span class="summary-label">冰箱</span>
+        <span id="fridgeSummaryText" class="summary-text">还没有食材</span>
+      </button>
+      <div class="summary-tasks" id="taskSummary">待办 0 件</div>
+    </div>
+
+    <div class="layout" id="layout">
+      <div class="board-main">
+        <section class="panel tasks-section" id="tasksSection" aria-labelledby="tasksHeading">
+          <div class="panel-head">
+            <h2 id="tasksHeading">待办 <span class="count-badge" id="taskCount">0</span></h2>
+            <label class="switch" id="onlyMineWrap" title="只看我负责的和全家的待办">
+              <input type="checkbox" id="onlyMineToggle" disabled>
+              <span class="switch-label">只看我的</span>
+            </label>
+          </div>
+          <div id="onlyMineBanner" class="filter-banner" hidden>
+            <span id="onlyMineText">只看：</span>
+            <button id="clearFilterBtn" type="button" aria-label="关闭只看我的">×</button>
+          </div>
+          <form id="quickTaskForm" class="quick-add" autocomplete="off">
+            <input id="quickTaskInput" class="text-input" type="text" maxlength="100" placeholder="添加待办，如 交物业费" aria-label="待办标题">
+            <button type="submit" class="btn primary" id="quickTaskBtn">添加</button>
+          </form>
+          <div class="quick-extra">
+            <button type="button" class="link-btn" id="newTaskDetailBtn">＋ 负责人 / 截止日 / 备注</button>
+          </div>
+          <ul id="taskList" class="item-list"></ul>
+          <p id="taskEmpty" class="empty" hidden>还没有待办，添加第一件事吧</p>
+        </section>
+
+        <section class="panel done-section" id="doneSection" aria-labelledby="doneHeading">
+          <div class="panel-head">
+            <h2 id="doneHeading">已完成 <span class="count-badge" id="doneCount">0</span></h2>
+            <button id="doneToggleBtn" class="btn ghost small" type="button" aria-expanded="false" aria-controls="doneBody">展开</button>
+          </div>
+          <div id="doneBody" hidden>
+            <div class="done-toolbar">
+              <span id="doneFilterHint" class="hint-inline" hidden>已按「只看我的」筛选</span>
+              <button id="clearDoneBtn" class="btn danger-ghost small" type="button">清空已完成</button>
+            </div>
+            <ul id="doneList" class="item-list done-list"></ul>
+            <p id="doneEmpty" class="empty" hidden>还没有已完成的事项</p>
+          </div>
+        </section>
+      </div>
+
+      <section class="panel fridge-section" id="fridgeSection" aria-labelledby="fridgeHeading">
+        <div class="panel-head">
+          <h2 id="fridgeHeading">冰箱食材 <span class="count-badge" id="fridgeCount">0</span></h2>
+          <button id="newFridgeDetailBtn" class="link-btn" type="button">＋ 详细添加</button>
+        </div>
+        <form id="quickFridgeForm" class="quick-fridge" autocomplete="off">
+          <div class="quick-fridge-row">
+            <input id="quickFridgeInput" class="text-input" type="text" maxlength="100" placeholder="食材名称，如 牛奶" aria-label="食材名称">
+            <button type="submit" class="btn primary" id="quickFridgeBtn">添加</button>
+          </div>
+          <div class="expiry-chips" id="expiryChips" role="group" aria-label="到期快捷选择">
+            <button type="button" class="chip-btn" data-offset="0">今天</button>
+            <button type="button" class="chip-btn" data-offset="1">明天</button>
+            <button type="button" class="chip-btn" data-offset="3">3天后</button>
+            <button type="button" class="chip-btn" data-offset="7">7天后</button>
+            <button type="button" class="chip-btn active" data-offset="none">无日期</button>
+            <button type="button" class="chip-btn" data-offset="custom">自定义日期</button>
+          </div>
+          <input type="date" id="quickFridgeCustomDate" class="text-input date-input" aria-label="自定义到期日" hidden>
+        </form>
+        <ul id="fridgeList" class="item-list fridge-list"></ul>
+        <p id="fridgeEmpty" class="empty" hidden>冰箱还是空的，记下第一样食材吧</p>
+      </section>
+    </div>
+  </main>
+
+  <div id="modalBackdrop" class="modal-backdrop" hidden>
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <div class="modal-head">
+        <h2 id="modalTitle"></h2>
+        <button type="button" class="icon-btn" id="modalCloseBtn" aria-label="关闭">×</button>
+      </div>
+      <div id="modalBody"></div>
+    </div>
+  </div>
+
+  <div id="confirmBackdrop" class="modal-backdrop confirm-backdrop" hidden>
+    <div class="modal confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
+      <h2 id="confirmTitle"></h2>
+      <p id="confirmMessage" class="confirm-message"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn ghost" id="confirmCancelBtn">取消</button>
+        <button type="button" class="btn primary" id="confirmOkBtn">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

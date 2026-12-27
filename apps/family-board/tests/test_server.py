@@ -73,6 +73,21 @@ def test_health_and_empty_state(app: SimpleNamespace) -> None:
     }
 
 
+def test_static_frontend_files_are_served(app: SimpleNamespace) -> None:
+    for path, content_type in (("/", "text/html"), ("/app.js", "javascript"), ("/style.css", "text/css")):
+        with urllib.request.urlopen(app.base + path, timeout=5) as resp:
+            assert resp.status == 200
+            assert content_type in resp.headers["Content-Type"]
+            body = resp.read()
+            assert len(body) > 200
+            if path == "/":
+                html = body.decode("utf-8")
+                assert "家庭看板" in html
+                assert "app.js" in html
+                assert "style.css" in html
+                assert "offlineBanner" in html
+
+
 def test_member_endpoints(app: SimpleNamespace) -> None:
     status, body = call(app.base, "POST", "/api/members", {"name": "小明"})
     assert status == 201
