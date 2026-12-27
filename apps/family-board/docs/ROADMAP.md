@@ -6,6 +6,7 @@
 - [x] MVP 落地：DB 内核 + 到期纯函数、HTTP 服务 + JSONL 日志、移动优先前端、测试、R5 三处文档
 - [x] 接入 dev-console 受管服务（`services.json`，端口 8130，需重启 dev-console 生效）
 - [x] 小度语音摘要固化（`family_board.voice` → 官方 MCP `xiaodu_speak`，2026-12-27）
+- [x] 页面小度语音入口：预填摘要、可改文字、≤500 字校验、发送反馈（2026-12-27）
 - [ ] 每日/早晚定时调用小度语音摘要（时间待用户决定；本批未创建定时任务）
 - [ ] 可选：轮询 `xiaodu_list_device_history` 采集语音交互文本（只读，非实时流；待用户决定是否做）
 - [ ] 真机手机（同局域网 WiFi）实测打开与读写（浏览器自动化已过 375px，真机待验）
@@ -99,3 +100,24 @@
 **偏差说明**：需要互联网与百度 OAuth 授权（用本机 mcporter 配置），不是局域网离线功能；摘要文本会经百度云端。`family-board-voice` 入口需下次 sync 后生效，当前用 `python -m family_board.voice` 即可；未动 dev-console 的用户未提交 WIP。
 
 **待办更新**：顶部新增已完成的语音固化一条、待用户决定的定时播报和可选历史轮询两条；其余待办不变。
+
+### 2026-12-27 · 页面小度语音入口（摘要预填 + 自定义文字）
+
+**背景**：用户希望“在页面上触发一下就能发语音，也能自定义文字”。原有 `voice` CLI + 官方 MCP 已可用，需要加页面入口和 HTTP API，并复用同一套摘要/发送逻辑。
+
+**已完成**：
+
+- `server.py`：`GET /api/voice/summary` 返回 `{"text","chars","max_chars":500}`（用 `build_state` + `voice.build_voice_summary`）；`POST /api/voice/speak` 收 `{"text"}`，strip 后校验非空且 ≤500，`_VOICE_SPEAK_LOCK` 串行调 `voice.speak_text`，成功 `{"ok":true,"chars":N}`；空/超长 `400`；`VoiceError` 写 WARNING 并回 `502 {"error"}`（不泄露 token）
+- 前端 `index.html`：桌面顶栏 `voiceBtn` + 手机「更多」菜单 `voiceBtnMobile`；`app.js`：`openVoiceModal` 先调 summary 预填 textarea，可编辑；用 `Array.from(...).length` 按码点显示 `n / 500 字`，空/超限禁发；发送中禁用输入与按钮防重复；该请求 60s 超时；成功后 `closeModal` + toast「已发送到小度（N 字）」，失败保留输入并 toast；`api` 增加可选 `timeoutMs`（既有无参调用不变）；`style.css` 增加 `.voice-count` / `.over`
+- 测试：`test_server.py` 新增 5 例（summary 预填、speak 去空白单次调用、空/501 字 400 且不调 MCP、VoiceError→502、页面含 `voiceBtn`/`voiceBtnMobile`/`openVoiceModal`）
+- 文档同步：README 页面入口/接口/无鉴权边界、AGENTS 2.2/2.5/代码地图、tech §3.1/§4/§9/§10、architecture-flow 加前端→`/api/voice/*` 与 H→voice 的连线；按 codemap 自检节点/连线有源码对应
+
+**实测验证**：
+
+- `uv run --no-sync --package family-board pytest apps/family-board/tests -q` → **54 passed**（2.66s）；全仓 `uv run --no-sync --all-packages pytest -q` → **2426 passed, 4 skipped, 3 warnings**（117.71s）；ruff、`node --check public/app.js`、`git diff --check` 通过
+- 原 family-board 进程仍加载旧代码（dev-console 也没加载 family-board，仍是 9 服务），按原命令手动重启 family-board（PID 14452/19932 → 12164/31900）；重启后 `GET /api/voice/summary` 200，返回 66 字当前摘要（含“牛奶还有3天到期”）
+- 独立 Edge 窗口实测：点「小度语音」→ 弹窗自动预填 66/500 字 → 改成自定义 24 字「页面语音测试成功，家庭看板可以发送自定义播报了。」→ 点发送显示「发送中…」→ 弹窗关闭并 toast「已发送到小度（24 字）」；服务日志 `POST /api/voice/speak {"status":200}`；小度历史出现对应 `xiaodu_speak`（已下发）。另见一次 22:17:29 的摘要发送日志/历史（页面触发），未改动 dev-console 的未提交 WIP
+
+**偏差说明**：页面无鉴权，同一局域网能打开页面的人都能触发播报（已写入 README）；发送依赖本机 `mcporter` 与已授权 token、互联网，浏览器请求须等待服务端调 MCP 完成（实测约数秒，≥1.8s、≤6.8s）；失败恢复路径仅做代码走查，未做真实网络故障注入。dev-console 尚未加载 family-board，要显示受管卡片仍需重启 dev-console（未动其 WIP）
+
+**待办更新**：顶部新增已完成的页面入口一条；其余不变。

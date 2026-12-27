@@ -42,9 +42,12 @@ flowchart LR
 
     IDX --> APP
     APP -->|"GET /api/state 每 10s 轮询"| H
+    APP -->|"/api/voice/summary；POST /api/voice/speak（≤500 字）"| H
     FORM -->|"POST/PATCH/DELETE /api/members 或 /api/items"| H
     APP -->|"GET / /app.js / /style.css"| STATIC
     H -->|"/api/state"| STATE
+    H -->|"GET /api/voice/summary"| VB
+    H -->|"POST /api/voice/speak（_VOICE_SPEAK_LOCK）"| VS
     STATE --> SUM
     STATE --> EXP
     STATE --> DUE

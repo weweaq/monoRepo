@@ -124,6 +124,12 @@ sequenceDiagram
 - 摘要排序优先级：食材 expired/today/soon + 待办 overdue/today/upcoming（≤3 天）；同档按距今天数、食材先于待办、id 排序
 - 字符预算：`MAX_SPEAK_CHARS=500`（实测 491 字完整播报，766 字被接口拒绝）；从最少优先级末尾裁掉，`另有 N 项未播报，请打开家庭看板查看`
 - 权限：`mcporter` 的用户目录配置持有 `xiaodu` MCP token；本仓库无 token、无小度依赖包，`dependencies=[]` 不变
+
+**页面路径**（与 CLI 共用同一个 `voice.build_voice_summary` / `voice.speak_text`）：
+
+1. 顶栏「小度语音」/ 手机「更多→小度语音」→ `openVoiceModal()` → `GET /api/voice/summary` → textarea 预填 `text` 与 `chars` / `max_chars`（默认上限 500）；textarea 用 `Array.from(...).length` 按 Unicode 码点计数（与 Python `len` 对齐）
+2. 提交 `POST /api/voice/speak` `{"text": "..."}` → 服务端 strip、校验非空且 ≤500 → 全局 `_VOICE_SPEAK_LOCK` 串行调用 `voice.speak_text(text)` → 成功返回 `{"ok": true, "chars": N}`；空/超长 400；`voice.VoiceError` 记 WARNING 并回 502 `{"error": ...}`（不关闭前端弹窗、不丢文字）
+3. 前端发送中禁用 textarea 和提交按钮，防止重复；成功 `closeModal()` + toast「已发送到小度（N 字）」，失败恢复输入并显示错误；`api(..., 60000)` 给该请求 60s 超时。该弹窗不写数据库，只调用外部语音；同样受既有无鉴权 LAN 信任模型约束
 - 反向只读：官方 `xiaodu_list_device_history` 可查最近 50 条交互的 `query`/`reply`（按 `trigger=voice` 过滤用户语音），不是实时音频流；本机实测 `xiaodu_record_audio` 走 RTC 失败并意外触发小度来电，**不要调用**
 
 ## 4. HTTP API
@@ -142,6 +148,8 @@ sequenceDiagram
 | PATCH | `/api/items/<id>` | 局部更新 `title` / `note` / `assignee_id` / `due_date` / `expires_on` / `status` / `actor_id`；`status` 改为 `done` 时写 `completed_by=actor_id`、`completed_at`；改回 `todo` 清空；fridge 忽略 status | `200 {"item"}` |
 | DELETE | `/api/items/<id>` | 删除条目（冰箱「用掉了」/「扔掉了」与待办「删除」都走此接口，确认在前端） | `200 {"ok": true}` |
 | DELETE | `/api/items/done` | 清空所有已完成 task（fridge 不受影响） | `200 {"deleted": n}` |
+| GET | `/api/voice/summary` | 当前状态生成的小度播报预填文本 | `200 {"text", "chars", "max_chars": 500}` |
+| POST | `/api/voice/speak` | `{"text": "..."}`（strip 后非空、≤500 字）；`_VOICE_SPEAK_LOCK` 串行调 `voice.speak_text` | `200 {"ok": true, "chars": n}`；空/超长 `400`；MCP/授权失败 `502 {"error"}` |
 
 **错误映射**（`Handler._dispatch`）：
 
@@ -151,6 +159,7 @@ sequenceDiagram
 | `NotFoundError`（成员/条目不存在、非法 id 片段、未知路径） | `404` |
 | `ConflictError`（成员重名） | `409` |
 | 其他异常 | `500 {"error": "服务器内部错误"}`，并写 ERROR 日志（含 `stack_trace`） |
+| `voice.VoiceError`（仅语音接口显式捕获） | `502 {"error": str(exc)}`，并写 WARNING 日志 |
 
 所有请求在派发前由 `_prepare_body` 处理 body，避免早返回 4xx 时在 keep-alive 连接上残留未读字节：`Content-Length` 必须至多一个且为非空 ASCII 纯十进制数字（含 GET 带 body 时先读完再路由）；所有 `Transfer-Encoding`（含 `chunked`/`identity`）、重复/非法/空 `Content-Length` 一律回 `400` 并关闭连接；`Content-Length > 64KiB` 时若 ≤ 1MiB 先读完丢弃再回 `400`，否则直接回 `400`，两种情况都带 `Connection: close` 并关闭连接。
 
@@ -230,7 +239,7 @@ sequenceDiagram
 | `tests/test_expiry.py` | `expiry_info` 昨天/今天/3天/4天/None/非法日期；`fridge_summary` 不把今天算入 `soon` 且忽略 task；`due_info` 各状态 |
 | `tests/test_db.py` | 迁移幂等与时间列；成员 CRUD、自动配色、校验、重名；条目 CRUD/校验/完成与重开/fridge 忽略 status；删除成员置空引用与 `unassigned` 仅计 assignee；未知 `actor_id` 报错；清空已完成只删 done task；`get_state` |
 | `tests/test_logger.py` | JSONL 文件 + stdout 一致、敏感字段掩码、错误字段、无 stdout 容错、强制 UTF-8 编码 |
-| `tests/test_server.py` | 临时 DB + 随机端口 + `urllib`/raw socket：health/state/summary、成员与条目 CRUD、部分 PATCH 与重名、完成人/时间、删除成员计数、清空已完成、错误映射 400/404/409、静态页面 200 与关键标记、日志真实状态码、keep-alive 超大/非法/chunked body 400+关闭、GET 带 body 对齐、非 ASCII 数字 id 返回 404 |
+| `tests/test_server.py` | 临时 DB + 随机端口 + `urllib`/raw socket：health/state/summary、成员与条目 CRUD、部分 PATCH 与重名、完成人/时间、删除成员计数、清空已完成、错误映射 400/404/409、静态页面 200 与关键标记、日志真实状态码、keep-alive 超大/非法/chunked body 400+关闭、GET 带 body 对齐、非 ASCII 数字 id 返回 404；语音 5 例：summary 预填/新增食材、speak 去空白只调一次 MCP、空与 501 字 400 无调用、VoiceError→502、页面含 voiceBtn/voiceBtnMobile/openVoiceModal |
 | `tests/test_voice.py` | 空看板摘要、紧急食材/待办文案与优先级、排除已完成/远期/无日期标题、500 字硬上限与省略提示、在线设备选择（唯一/多台/--device）、`speak_text` 成功判据、超长拒绝不发请求、CLI `--dry-run` |
 
 浏览器实测（2026-12-27，Playwright Chromium headless，脚本不入库）：desktop 1280×900、mobile 375×812 与 800×900 共 **44 项断言**，覆盖成员/我是谁/只看我的、任务全链路、冰箱 chips 与用掉了/扔掉了、摘要口径、弹窗输入保护、离线人话横幅与重连、删除成员确认文案、375px 无横向溢出与冰箱区前置、触控目标 ≥ 40px（含摘要按钮实际高度 41.7px）、800px 仍走手机顶栏（< 900px 断点）、清空已完成按钮禁用态，详见 ROADMAP。
@@ -241,4 +250,4 @@ sequenceDiagram
 - 可选语音：`uv run --package family-board python -m family_board.voice --dry-run` / 同命令不加 dry-run / `--text "..."` / `--device 名称`。入口 `family-board-voice` 需下次 `uv sync --all-packages --extra qq --extra vector` 后生成；`mcporter` 需已授权小度 MCP，token 在仓库外。需互联网，摘要是直接读 DB 的 CLI 路径，不依赖 HTTP 服务在跑；不自动创建定时任务。
 - dev-console：`apps/dev-console/services.json` 的 `family-board` 条目以 `.venv\Scripts\pythonw.exe -m family_board --host 0.0.0.0 --port 8130` 启动，`cwd=apps/family-board`，`match=["family_board","--port 8130"]`，`ports=[8130]`，`frontend=http://127.0.0.1:8130/`；修改后需重启 dev-console 生效。
 - 安全边界：按用户要求**无鉴权**，同局域网任何设备可读写，数据明文存本机 SQLite；默认监听 `0.0.0.0` 属家庭内网的有意设计，**不要暴露到公网**。
-- 非目标：公网/HTTPS、登录权限多家庭、网页或手机系统消息推送、重复任务、独立购物清单/账单模块、离线编辑与冲突合并、i18n、二维码生成。小度语音摘要为可选外部 CLI，不是局域网内推送。
+- 非目标：公网/HTTPS、登录权限多家庭、网页或手机系统消息推送、重复任务、独立购物清单/账单模块、离线编辑与冲突合并、i18n、二维码生成。小度语音摘要为可选页面入口/CLI 触发的百度云端 TTS，不是局域网内推送。

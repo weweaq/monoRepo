@@ -23,6 +23,7 @@
 - 手机（< 900px）默认单列、冰箱区前置、无横向滚动、触控目标 ≥ 40px；≥ 900px 待办与已完成左右两栏、冰箱卡片并排
 - 连不上服务必须显示人话横幅 + 重试按钮，不暴露原始报错
 - 用户输入一律用 `textContent` 渲染（禁止拼 `innerHTML`）
+- 小度语音弹窗：打开时从 `GET /api/voice/summary` 预填当前摘要，可编辑；空文本或 >500 字不能提交，发送中禁用防重复；失败留在弹窗展示错误，成功后关闭并 toast；`api` 在该调用上使用 60s 超时
 
 ### 2.3 日志
 - 所有服务端日志走 `family_board.logger.JsonlLogger`（写 `logs/<runstamp>/app.jsonl` + 同步 UTF-8 JSONL 到 stdout 供 dev-console）；禁止 `print`
@@ -32,12 +33,13 @@
 - dev-console 受管条目在 `apps/dev-console/services.json`：端口 8130 唯一，`match=["family_board","--port 8130"]`，`cwd=apps/family-board`，用 `.venv\Scripts\pythonw.exe -m family_board --host 0.0.0.0 --port 8130`；改 `services.json` 需重启 dev-console 生效
 - 运行时数据在 `data/`、日志在 `logs/`，均 gitignored；`data/README.md` 入库
 
-### 2.5 小度语音摘要（可选 CLI）
+### 2.5 小度语音摘要（页面入口 + CLI）
 - `voice.py` 直接读 SQLite（`build_state(db)`）生成摘要，通过本机 `mcporter` 调小度官方智能终端 MCP 的 `xiaodu_speak`；**token 只在仓库外的 mcporter 配置里，不进仓库/日志/环境文件**
 - 小度接口上限 **500 字符**；超限时 MCP 仍可能 `isError=false` 只在文本里报错，因此 `speak_text` 必须以返回文本含 `文本发送成功` 为成功
 - 摘要只列紧急食材/待办；无日期、远期及已完成条目不列标题，截短时提示打开看板。改动摘要口径需同步 `tests/test_voice.py` 与 tech
 - 需要互联网和授权，不是局域网离线推送；不自动建定时任务
 - 反向查看只用只读 `xiaodu_list_device_history`（最近 50 条，可能延迟，不是实时流）；**不要调用 `xiaodu_record_audio`**——本机 Mini 实测失败且会意外触发小度来电
+- HTTP 入口与 CLI 共用 `voice.build_voice_summary` / `speak_text`（单一摘要口径）；`POST /api/voice/speak` 用全局 `_VOICE_SPEAK_LOCK` 串行调用，`VoiceError` 映射 502，空文本/超 500 字是 400；页面无鉴权，能打开 LAN 页面的人都能触发
 
 ## 3. 代码地图
 
@@ -53,6 +55,7 @@
 | `Handler` | class | `src/family_board/server.py` | 路由 `/api/*` 与静态前端，统一错误映射与日志 |
 | `build_state` / `_enrich_item` | fn | `src/family_board/server.py` | 给条目附加 `expiry` / `due` 并生成 `summary` |
 | `build_voice_summary` / `_candidates` / `select_online_device` / `speak_text` / `main` | fn | `src/family_board/voice.py` | ≤500 字语音摘要、选择在线设备并通过 mcporter 调 `xiaodu_speak`；CLI 支持 `--dry-run/--text/--device/--db` |
+| `openVoiceModal` / `updateCount` | fn | `public/app.js` | 顶栏/手机菜单的「小度语音」弹窗：预填摘要、可改文字、500 字计数、防重复发送、成功/失败反馈 |
 | `loadState` / `render` / `mutate` | fn | `public/app.js` | 串行状态刷新、分区渲染、带 pendingOps 的请求 |
 | `openTaskModal` / `openFridgeModal` / `renderMembersModal` / `openActorModal` | fn | `public/app.js` | 表单、成员管理、我是谁/换人弹窗 |
 | `askConfirm` / `toast` | fn | `public/app.js` | 统一确认弹窗与轻提示 |
