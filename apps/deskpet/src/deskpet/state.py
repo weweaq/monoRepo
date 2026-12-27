@@ -21,9 +21,17 @@ class StateConfig:
 
 @dataclass(frozen=True)
 class Decision:
+    """一次状态转移的输出。
+
+    ``music``：``None`` 表示不改音频；空串表示停止当前音乐；非空表示播放该路径。
+    ``stop_music``：进入 ``nobody`` 时为真，是否真的停止由配置 ``music.stop_on_absent`` 决定。
+    """
+
     state: str
     action: str | None = None
     bubble: str | None = None
+    music: str | None = None
+    stop_music: bool = False
 
 
 class StateMachine:
@@ -46,13 +54,16 @@ class StateMachine:
             self.state = "greeting"
             reaction = self._reactions.resolve(event.identity)
             bubble = self._reactions.take_line(event.identity, "greet", now_ms)
-            return Decision("greeting", reaction.greet_action, bubble)
+            return Decision("greeting", reaction.greet_action, bubble, reaction.music)
         if event.identity != self.identity:
             self.identity = event.identity
             self.state = "reacting"
             reaction = self._reactions.resolve(event.identity)
             return Decision(
-                "reacting", reaction.switch_action, self._reactions.take_line(event.identity, "switch", now_ms)
+                "reacting",
+                reaction.switch_action,
+                self._reactions.take_line(event.identity, "switch", now_ms),
+                reaction.music,
             )
         return None
 
@@ -66,7 +77,7 @@ class StateMachine:
         self.state = "nobody"
         self.identity = None
         self._bubble_open = False
-        return Decision("nobody", SLEEP_ACTION)
+        return Decision("nobody", SLEEP_ACTION, stop_music=True)
 
     def handle_click(self, now_ms: int) -> Decision | None:
         if self.state in ("dragging", "nobody"):

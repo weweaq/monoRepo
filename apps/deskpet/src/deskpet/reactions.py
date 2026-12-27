@@ -21,6 +21,7 @@ class IdentityReaction:
     greet_lines: tuple[str, ...] = ()
     switch_lines: tuple[str, ...] = ()
     click_lines: tuple[str, ...] = ()
+    music: str = ""
 
 
 @dataclass(frozen=True)
@@ -70,7 +71,17 @@ class ReactionBook:
         return line
 
 
-def _parse_reaction(key: str, raw: dict) -> IdentityReaction:
+def _resolve_music(value: object, base_dir: Path) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = base_dir / path
+    return str(path)
+
+
+def _parse_reaction(key: str, raw: dict, base_dir: Path) -> IdentityReaction:
     return IdentityReaction(
         key=key,
         display_name=str(raw.get("display_name") or key),
@@ -80,6 +91,7 @@ def _parse_reaction(key: str, raw: dict) -> IdentityReaction:
         greet_lines=tuple(str(x) for x in raw.get("greet_lines") or ()),
         switch_lines=tuple(str(x) for x in raw.get("switch_lines") or ()),
         click_lines=tuple(str(x) for x in raw.get("click_lines") or ()),
+        music=_resolve_music(raw.get("music"), base_dir),
     )
 
 
@@ -88,8 +100,11 @@ def load_reactions(
     policy: BubblePolicy | None = None,
     rng: random.Random | None = None,
 ) -> ReactionBook:
-    raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    identities = {key: _parse_reaction(key, value) for key, value in (raw.get("identities") or {}).items()}
+    path = Path(path)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    identities = {
+        key: _parse_reaction(key, value, path.parent) for key, value in (raw.get("identities") or {}).items()
+    }
     return ReactionBook(
         identities=identities,
         fallback_key=str(raw.get("fallback_identity") or "unknown"),

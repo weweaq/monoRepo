@@ -17,6 +17,7 @@ from .adapters.http_perception import HttpPerception
 from .adapters.null_context import NullContext
 from .adapters.null_perception import NullPerception
 from .character import load_pack
+from .music import MusicPlayer
 from .reactions import BubblePolicy, load_reactions
 from .state import Decision, StateConfig, StateMachine
 from .ui.bubble import Bubble
@@ -50,6 +51,9 @@ class AppConfig:
     bubble_cooldown_ms: int
     bubble_max_per_hour: int
     reactions_path: Path
+    music_enabled: bool
+    music_volume: int
+    music_stop_on_absent: bool
 
 
 def load_config(path: str | Path) -> AppConfig:
@@ -66,6 +70,7 @@ def load_config(path: str | Path) -> AppConfig:
     character = raw.get("character") or {}
     window = raw.get("window") or {}
     bubble = raw.get("bubble") or {}
+    music = raw.get("music") or {}
     margin = window.get("margin") or (48, 48)
 
     return AppConfig(
@@ -84,6 +89,9 @@ def load_config(path: str | Path) -> AppConfig:
         bubble_cooldown_ms=int(float(bubble.get("cooldown_seconds") or 120) * 1000),
         bubble_max_per_hour=int(bubble.get("max_per_hour") or 8),
         reactions_path=path.parent / str(raw.get("reactions") or "reactions.json"),
+        music_enabled=bool(music.get("enabled", True)),
+        music_volume=int(music.get("volume", 60)),
+        music_stop_on_absent=bool(music.get("stop_on_absent", True)),
     )
 
 
@@ -129,6 +137,17 @@ def _place_window(window: PetWindow, cfg: AppConfig) -> None:
     )
 
 
+def _apply_music(decision: Decision, player: MusicPlayer, stop_on_absent: bool) -> None:
+    """按 Decision 驱动音乐：None 不改，空串停曲，非空切曲；离场停曲另受配置控制。"""
+    if decision.music is not None:
+        if decision.music:
+            player.play(decision.music)
+        else:
+            player.stop()
+    if decision.stop_music and stop_on_absent:
+        player.stop()
+
+
 def run(config_path: str | Path) -> int:
     cfg = load_config(config_path)
     pack = load_pack(cfg.pack_dir)
@@ -144,6 +163,7 @@ def run(config_path: str | Path) -> int:
     )
     _context = NullContext()
     logger.info("deskpet: context snapshot keys=%s", sorted(_context.snapshot()))
+    music_player = MusicPlayer(cfg.music_enabled, cfg.music_volume)
     rng = random.Random()
 
     app = QApplication.instance() or QApplication([sys.argv[0]])
@@ -166,6 +186,7 @@ def run(config_path: str | Path) -> int:
                 cfg.bubble_duration_ms,
             )
             machine.on_bubble_shown()
+        _apply_music(decision, music_player, cfg.music_stop_on_absent)
         if decision.action:
             window.play(decision.action)
 
@@ -202,6 +223,7 @@ def run(config_path: str | Path) -> int:
     window.drag_ended.connect(on_drag_end)
     window.action_finished.connect(on_action_finished)
     bubble.closed.connect(on_bubble_closed)
+    app.aboutToQuit.connect(music_player.close)
 
     tray = build_tray(pack, toggle_paused, app.quit)
     if tray is None:

@@ -82,3 +82,23 @@ def test_shipped_example_gives_fallback_identity_a_click_reaction():
     reaction = book.resolve(None)
     assert reaction.click_action != "default"
     assert reaction.click_lines
+
+
+def test_music_path_resolves_relative_to_reactions_file(tmp_path: Path):
+    path = tmp_path / "reactions.json"
+    path.write_text(
+        json.dumps(
+            {
+                "identities": {
+                    "me": {"music": "bgm/me.mp3"},
+                    "guest": {"music": "D:/music/guest.mp3"},
+                    "nobody": {},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    book = load_reactions(path, rng=random.Random(0))
+    assert book.resolve("me").music == str(tmp_path / "bgm" / "me.mp3")
+    assert book.resolve("guest").music == str(Path("D:/music/guest.mp3"))
+    assert book.resolve("nobody").music == ""

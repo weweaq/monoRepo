@@ -13,5 +13,6 @@
     "timeout_seconds": 2
   },
   "bubble": { "duration_seconds": 6, "cooldown_seconds": 120, "max_per_hour": 8 },
+  "music": { "enabled": true, "volume": 60, "stop_on_absent": true },
   "reactions": "reactions.json"
 }

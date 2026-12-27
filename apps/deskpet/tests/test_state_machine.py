@@ -19,8 +19,12 @@ def _machine(cooldown_ms: int = 0, max_per_hour: int = 100) -> StateMachine:
                 greet_lines=("你回来了",),
                 switch_lines=("又见面了",),
                 click_lines=("别戳我",),
+                music="D:/music/me.mp3",
             ),
-            "guest": IdentityReaction(key="guest", display_name="客人", switch_action="default"),
+            "guest": IdentityReaction(
+                key="guest", display_name="客人", switch_action="default", music="D:/music/guest.mp3"
+            ),
+            "silent": IdentityReaction(key="silent", display_name="安静客人", switch_action="default"),
         },
         policy=BubblePolicy(cooldown_ms=cooldown_ms, max_per_hour=max_per_hour),
         rng=random.Random(0),
@@ -90,3 +94,35 @@ def test_no_repeat_greeting_within_same_session():
     sm.handle_presence(PresenceEvent(False, None, 0.0, 60_000), 60_000)
     sm.handle_presence(_present("me", 61_000), 61_000)
     assert sm.handle_presence(_present("me", 62_000), 62_000) is None
+
+
+def test_music_follows_identity_on_greet_and_switch():
+    sm = _machine()
+    sm.handle_presence(PresenceEvent(False, None, 0.0, 0), 0)
+    sleeping = sm.handle_presence(PresenceEvent(False, None, 0.0, 60_000), 60_000)
+    assert sleeping.stop_music is True
+
+    greeting = sm.handle_presence(_present("me", 61_000), 61_000)
+    assert greeting.music == "D:/music/me.mp3"
+
+    switched = sm.handle_presence(_present("guest", 62_000), 62_000)
+    assert switched.music == "D:/music/guest.mp3"
+
+
+def test_switching_to_identity_without_music_requests_stop():
+    sm = _machine()
+    greeting = sm.handle_presence(_present("me", 1_000), 1_000)
+    assert greeting.music == "D:/music/me.mp3"
+
+    switched = sm.handle_presence(_present("silent", 2_000), 2_000)
+    assert switched.music == ""
+    assert switched.stop_music is False
+
+
+def test_waking_to_identity_without_music_requests_stop():
+    sm = _machine()
+    sm.handle_presence(PresenceEvent(False, None, 0.0, 0), 0)
+    sm.handle_presence(PresenceEvent(False, None, 0.0, 60_000), 60_000)
+
+    greeting = sm.handle_presence(_present("silent", 61_000), 61_000)
+    assert greeting.music == ""

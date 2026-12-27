@@ -7,7 +7,8 @@
       "click_action": "angry",
       "greet_lines": ["你回来了", "刚看到你"],
       "switch_lines": ["又见面了"],
-      "click_lines": ["别戳我"]
+      "click_lines": ["别戳我"],
+      "music": "music/me.mp3"
     },
     "unknown": {
       "display_name": "客人",

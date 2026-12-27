@@ -38,6 +38,20 @@ def test_load_config_maps_units(tmp_path: Path):
     assert cfg.bubble_duration_ms == 6_000
     assert cfg.bubble_cooldown_ms == 120_000
     assert cfg.reactions_path == tmp_path / "reactions.json"
+    assert cfg.music_enabled is True
+    assert cfg.music_volume == 60
+    assert cfg.music_stop_on_absent is True
+
+
+def test_music_block_overrides_defaults(tmp_path: Path):
+    path = _write(
+        tmp_path / "deskpet.json",
+        {"music": {"enabled": False, "volume": 30, "stop_on_absent": False}},
+    )
+    cfg = load_config(path)
+    assert cfg.music_enabled is False
+    assert cfg.music_volume == 30
+    assert cfg.music_stop_on_absent is False
 
 
 def test_unknown_perception_kind_rejected(tmp_path: Path):
