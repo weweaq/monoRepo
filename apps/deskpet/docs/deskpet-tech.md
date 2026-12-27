@@ -18,6 +18,7 @@ deskpet 是 Companion 体系的**身体层**：只负责把「当前是谁在旁
 |---|---|---|---|
 | 端口 | `ports.py` | 仅标准库 | `PresenceEvent` 与三个 Protocol |
 | 纯内核 | `character.py` / `reactions.py` / `state.py` | 仅标准库 | 资源加载、身份反应与限流、状态机；全部可单测 |
+| 音频输出 | `music.py` | 标准库（ctypes + winmm） | 按身份播放/停止背景音乐；Windows MCI，非 Windows 退化 no-op |
 | 适配器 | `adapters/*.py` | 标准库 | `null` / `http` 感知、`NullContext` |
 | 渲染 | `ui/*.py` | PySide6 | 宠物窗、气泡、托盘 |
 | 组装 | `app.py` / `__main__.py` | PySide6 | 配置加载、Qt 事件接线、入口 |
@@ -45,9 +46,12 @@ deskpet 是 Companion 体系的**身体层**：只负责把「当前是谁在旁
 | `bubble.duration_seconds` | `6` | 气泡停留时长 |
 | `bubble.cooldown_seconds` | `120` | 两次气泡最小间隔 |
 | `bubble.max_per_hour` | `8` | 每小时气泡上限 |
+| `music.enabled` | `true` | 音乐总开关；关闭后 `MusicPlayer` 全部 no-op |
+| `music.volume` | `60` | 音量 0–100（MCI 内部换算到 0–1000） |
+| `music.stop_on_absent` | `true` | 进入 `nobody` 时是否停止音乐 |
 | `reactions` | `reactions.json` | 相对配置文件目录 |
 
-反应文件（`reactions.example.json`）结构：`identities.<key>.{display_name, greet_action, switch_action, click_action, greet_lines, switch_lines, click_lines}` + `fallback_identity`。缺省 `*_action` 一律回落 `default`；`switch_lines` 为空时回落 `greet_lines`。
+反应文件（`reactions.example.json`）结构：`identities.<key>.{display_name, greet_action, switch_action, click_action, greet_lines, switch_lines, click_lines, music}` + `fallback_identity`。缺省 `*_action` 一律回落 `default`；`switch_lines` 为空时回落 `greet_lines`；`music` 为空表示该身份不播放音乐，相对路径以反应文件所在目录为基准解析为绝对路径。
 
 sidecar 配置独立成 `config/sidecar.json`（gitignored，样例 `sidecar.example.json`）：
 
@@ -92,9 +96,9 @@ sidecar 只需实现 `GET /observe` 返回 JSON：
 
 | 输入 | 转移 | 输出 `Decision` |
 |---|---|---|
-| `handle_presence` 无人满 `absent_after_ms` | `*` → `nobody` | `sleep` 动作 |
-| `handle_presence` 有人且状态为 `nobody` | `nobody` → `greeting` | `greet_action` + greet 台词 |
-| `handle_presence` 有人且身份变化 | `*` → `reacting` | `switch_action` + switch 台词 |
+| `handle_presence` 无人满 `absent_after_ms` | `*` → `nobody` | `sleep` 动作 + `stop_music=True` |
+| `handle_presence` 有人且状态为 `nobody` | `nobody` → `greeting` | `greet_action` + greet 台词 + 身份 `music`（未配则空串） |
+| `handle_presence` 有人且身份变化 | `*` → `reacting` | `switch_action` + switch 台词 + 身份 `music`（未配则空串） |
 | `handle_click`（`dragging`/`nobody` 时忽略） | → `reacting` | `click_action` + click 台词（气泡已开则不抢） |
 | `handle_drag_start` / `handle_drag_end` | → `dragging` / `fallen` | `drag` / `fall` |
 | `handle_action_finished` | 气泡开 → `talking`；否则 `idle` | `idle` 时回 `default` |
@@ -110,6 +114,15 @@ sidecar 只需实现 `GET /observe` 返回 JSON：
 2. 最近 1 小时已发满 `max_per_hour` → 拒绝
 
 命中后记录时间戳并返回随机台词；`resolve()` 对未知身份回落 `fallback_identity`，连 fallback 都没配时返回安全默认值。
+
+### 6.1 身份音乐（`music.py`）
+
+- 反应配置中的 `music` 在 `load_reactions` 阶段解析为绝对路径；状态机只在「唤醒打招呼」与「身份切换」两种 `Decision` 上携带 `music`，点击不触发
+- `Decision.music` 三种取值：`None` 不改音频；空串停止当前音乐；非空播放该路径。状态机在唤醒/换人时原样携带 `reaction.music`，所以换到未配音乐的身份会停掉上一位的曲子；唯一消费点是 `app._apply_music`，点击等无音乐决策不会碰音频
+- `MusicPlayer.play(path)` 用 Windows MCI（`winmm.mciSendStringW`）播放：`open <path> type <waveaudio|mpegvideo> alias deskpet_bgm` → `setaudio ... volume to volume*10` → `play ... from 0`
+- 同一文件已在播放时不重启；换人时先 `stop` 再打开新文件，保证同时只有一首背景音乐
+- 文件不存在、打开/播放失败只 `logger.warning`，不抛异常、不影响动作与气泡；非 Windows 平台 `play()` 直接返回 `False`
+- `Decision.stop_music` 在进入 `nobody` 时置位，`app._apply_music` 按 `music.stop_on_absent` 决定是否 `MusicPlayer.stop()`；退出时 `app.aboutToQuit` 调 `close()` 释放 MCI 别名
 
 ## 7. 渲染
 
@@ -153,11 +166,12 @@ Windows 150% 缩放下 `move()` 的入参是 Qt 逻辑坐标，而部分环境�
 |---|---|
 | `test_ports.py` | `PresenceEvent` 默认 `faces=1`；frozen 数据类字段取值（未断言 `FrozenInstanceError`） |
 | `test_character_pack.py` | 整数帧序、`act_num` 语义、缺动作回落、缺 `default` 报错 |
-| `test_reactions.py` | 身份查表、未知回落、冷却、每小时上限、空台词池、随仓 example 的点击反应契约 |
-| `test_state_machine.py` | 无人→沉睡→唤醒→打招呼、身份切换、点击、拖拽/掉落、气泡期间的状态 |
+| `test_reactions.py` | 身份查表、未知回落、冷却、每小时上限、空台词池、`music` 相对路径解析、随仓 example 的点击反应契约 |
+| `test_state_machine.py` | 无人→沉睡→唤醒→打招呼、身份切换、点击、拖拽/掉落、气泡期间的状态、`Decision` 携带身份音乐与 `stop_music`、换到/唤醒到无音乐身份时返回空串 |
 | `test_http_perception.py` | 正常返回、超时、非 200、坏 JSON、去抖 |
 | `test_face_observe.py` | 无人/已登记/未登记/陌生/小人脸判定、最大人脸选择、置信度截断、presence hold（窗口内沿用/超窗回落/无历史保持 absent/有人刷新锚点）、配置默认值（共 12 条） |
-| `test_app_config.py` | 配置解析与非法值 |
+| `test_app_config.py` | 配置解析、`music` 段默认值与覆盖、非法值 |
+| `test_music.py` | 关闭时 no-op、音频文件不存在时跳过播放、`_apply_music` 的 play/stop、`music=None` 不改音频、`stop_on_absent` 开关 |
 | `test_ui_smoke.py` / `test_ui_bubble.py` | offscreen 构建、单帧最小停留、气泡文本 |
 
 ## 10. 已知限制
@@ -168,3 +182,4 @@ Windows 150% 缩放下 `move()` 的入参是 Qt 逻辑坐标，而部分环境�
 - 摄像头被遮挡/关闭时只能拿到黑帧，sidecar 会判定「无人」，桌宠进入沉睡
 - 摄像头独占：sidecar 运行期间 face_console 网页无法取流
 - 托盘「暂停感知」只跳过轮询，不关闭窗口动画
+- 音乐播放依赖 Windows MCI（`winmm`），非 Windows 平台自动退化为不播放；MCI 对个别编码/长路径的兼容性取决于系统解码器，失败只告警

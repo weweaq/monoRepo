@@ -1,5 +1,5 @@
 %% deskpet 应用架构图（单一真源，节点可回溯源码符号）
-%% 数据流：感知输入 → 纯逻辑状态机 → 渲染输出；用户交互反向进入状态机
+%% 数据流：感知输入 → 纯逻辑状态机 → 渲染与音频输出；用户交互反向进入状态机
 
 flowchart LR
     subgraph Entry["入口 apps/deskpet/src/deskpet"]
@@ -26,13 +26,17 @@ flowchart LR
         CHAR["character.load_pack → CharacterPack/Action/Animator"]
         REACT["reactions.ReactionBook.resolve / take_line"]
         SM["state.StateMachine.handle_presence / handle_click / handle_drag_* / handle_action_finished"]
-        DEC["state.Decision(state, action, bubble)"]
+        DEC["state.Decision(state, action, bubble, music, stop_music)"]
     end
 
     subgraph UI["Qt 渲染层 deskpet/ui"]
         PET["pet_window.PetWindow.play / _advance / mouse*Event"]
         BUB["bubble.Bubble.show_text / closed"]
         TRAY["tray.build_tray"]
+    end
+
+    subgraph Audio["音频输出 deskpet/music.py"]
+        MP["music.MusicPlayer.play / stop / close（winmm MCI）"]
     end
 
     subgraph External["外部资源与感知侧车"]
@@ -54,6 +58,7 @@ flowchart LR
     APP --> PET
     APP --> BUB
     APP --> TRAY
+    APP --> MP
 
     CAMERA -->|"dataURL 帧"| SIDECAR
     SIDECAR -->|"image + threshold, demography=false"| CONSOLE
@@ -68,10 +73,11 @@ flowchart LR
     SP -.->|"V2 接入点"| REACT
 
     SM -->|"take_line(identity, reason)"| REACT
-    REACT -->|"气泡文本 / 动作名"| SM
+    REACT -->|"气泡文本 / 动作名 / 身份音乐"| SM
     SM --> DEC
     DEC -->|"apply(decision)"| PET
     DEC -->|"apply(decision)"| BUB
+    DEC -->|"apply(decision): music / stop_music"| MP
 
     PET -->|"clicked / drag_started / drag_ended / action_finished"| SM
     BUB -->|"closed"| SM
@@ -83,4 +89,4 @@ flowchart LR
     class MAIN,APP,CFG,PLACE entry;
     class CHAR,REACT,SM,DEC core;
     class CAMERA,SIDECAR,CONSOLE,ROLE ext;
-    class PET,BUB,TRAY ui;
+    class PET,BUB,TRAY,MP ui;

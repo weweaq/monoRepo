@@ -33,6 +33,10 @@ DyberPet 很多动作只有 1 帧，`PetWindow.play` 对单帧动作抬到 `_MIN
 - 取帧或识别失败时 `/observe` 必须返回 503（不要返回 `present:false`），否则桌宠会把故障当「无人」而误睡
 - 失败日志按 300 秒限频，避免每 1.5 秒刷屏
 
+### 2.8 音乐只用 Windows MCI，不加音频依赖
+
+`music.py` 通过 `ctypes` 调 `winmm.mciSendStringW` 播放，**不要**引入 pygame / QtMultimedia / pydub 等依赖（Essentials 不含 QtMultimedia，Addons 体积过大）。非 Windows 平台或 `music.enabled=false` 时必须退化为 no-op；播放失败只告警，不得中断状态机、气泡与动作。`Decision.music` 的 `None` 表示不改音频、空串表示停止当前音乐、非空表示播放该路径；换到未配音乐的身份必须停掉上一位的曲子（`app._apply_music`，有回归测试）。
+
 ## 3. 常用命令
 
 ```powershell

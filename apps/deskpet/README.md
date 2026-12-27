@@ -51,7 +51,7 @@ uv run --package deskpet deskpet
   "identities": {
     "me": { "display_name": "主人", "greet_action": "default", "switch_action": "angry",
             "click_action": "angry", "greet_lines": ["你回来了"], "switch_lines": ["又见面了"],
-            "click_lines": ["别戳我"] },
+            "click_lines": ["别戳我"], "music": "bgm/me.mp3" },
     "unknown": { "display_name": "客人", "click_action": "angry",
                  "greet_lines": ["你好呀"], "click_lines": ["别戳我", "哎呀"] }
   },
@@ -60,6 +60,14 @@ uv run --package deskpet deskpet
 ```
 
 动作名不存在时回落 `default`；`switch_lines` 为空时回落 `greet_lines`。
+
+`music` 为该身份被认出（唤醒打招呼或换人）时播放的音频，相对路径以 `reactions.json` 所在目录为基准，也支持绝对路径。文件不存在时只告警、不播放。播放由 `music.py` 通过 Windows 自带 MCI 完成，支持 mp3/wav 等格式，无需额外依赖；全局开关与音量在 `deskpet.json` 的 `music` 段配置：
+
+```json
+"music": { "enabled": true, "volume": 60, "stop_on_absent": true }
+```
+
+`stop_on_absent` 为 `true` 时，无人满 `absent_after_seconds` 进入沉睡会同时停止音乐；换人时自动切到新身份的音乐，新身份没配 `music` 时会停掉上一位的音乐。
 
 ## 识别 sidecar（face_observe）
 

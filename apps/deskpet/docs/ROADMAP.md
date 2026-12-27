@@ -131,3 +131,44 @@
 **偏差说明**：本次仅文档补漏，未改动源码（`ports.py` 契约未变）、架构图（`Ports` 子图已含 `ports.py` 节点，无新增模块/连线）与配置样例。
 
 **遗留（待船长决定）**：`test_presence_event_is_frozen` 仅断言字段取值，未断言写入抛 `FrozenInstanceError`，测试名与断言强度不符。
+
+### 2026-11-14 · 按身份播放背景音乐（识别到谁就放谁的歌）
+
+**背景**：桌宠已通过 `face_observe` 识别身份，但只能换动作与台词。用户希望「认出某个人时自动播放对应音乐」，作为 Companion 身体层的听觉表达。
+
+**已完成**：
+
+- 新增 `src/deskpet/music.py`：`MusicPlayer` 用 Windows 自带 MCI（`ctypes` + `winmm.mciSendStringW`）播放，支持 mp3/wav 等格式，**零新增依赖**；`play/stop/close`，同曲不重启、换人先停再开、音量 0–100（内部换算 0–1000）；非 Windows 或 `enabled=false` 时 no-op，失败只告警
+- `reactions.py`：`IdentityReaction` 新增 `music` 字段，`load_reactions` 把相对路径按反应文件目录解析为绝对路径
+- `state.py`：`Decision` 新增 `music` / `stop_music`；唤醒打招呼与身份切换携带该身份音乐，进入 `nobody` 置位 `stop_music`
+- `app.py`：`AppConfig` 新增 `music.enabled` / `music.volume` / `music.stop_on_absent`；`apply` 播放/停止音乐，`aboutToQuit` 释放 MCI 别名
+- 配置样例同步：`deskpet.example.json` 增加 `music` 段，`reactions.example.json` 的 `me` 增加 `music` 示例；本机 `deskpet.json` 已加 `music` 段（`enabled=true, volume=60, stop_on_absent=true`）
+- 测试：新增 `tests/test_music.py`（关闭 no-op、文件不存在跳过）；`test_reactions.py` 补相对/绝对路径解析；`test_state_machine.py` 补音乐随身份走与沉睡停乐；`test_app_config.py` 补 `music` 默认值与覆盖
+
+**实测验证**：
+
+- `uv run --package deskpet pytest apps/deskpet/tests -q` → 48 passed；`uv run ruff check apps/deskpet` 通过
+- MCI 真机探针：临时生成 0.2s 440Hz WAV，`MusicPlayer(True, 20).play()` 返回 `True`、`current` 指向该文件，`stop()` 后 `current=None`，确认 `open/play/stop/close` 命令链在本机可用
+
+**偏差说明**：
+
+- 本机 `reactions.json` 尚未填 `music` 路径（不知道用户想给每个身份配哪首歌），当前行为与改动前一致；填入后即生效
+- 选择 MCI 而非 QtMultimedia：`PySide6-Essentials` 不含 QtMultimedia，装 Addons 体积过大；MCI 零依赖且本机实测可用
+
+**待办更新**：不变；新增「按身份配音乐」使用说明见 README「反应配置」。
+
+### 2026-12-27 · 身份音乐收尾：无音乐身份停旧曲
+
+**背景**：提交前复查发现，从有音乐身份切到 `music` 为空的身份时，`Decision.music=None`、`stop_music=False`，`app.apply` 两个分支都不进，上一位的音乐会继续播；与 README「换人时自动切到新身份的音乐」不符。这是 11-14 未提交改动里的收尾缺口。
+
+**已完成**：
+
+- 明确 `Decision.music` 约定：`None`=不改当前音频；空串=停止；非空=播放该路径。`StateMachine` 在唤醒/换人时原样携带 `reaction.music`，不再把空串折成 `None`
+- 新增 `app._apply_music`：按上述约定驱动 `MusicPlayer`，`stop_music` 仍由 `music.stop_on_absent` 闸控；`apply` 改为调用它
+- 测试：`test_state_machine.py` 增「换到无音乐身份 / 唤醒即无音乐身份」两例；`test_music.py` 增 `_apply_music` 的 play/stop、`None` 不改音频、离场开关三例
+
+**实测验证**：`uv run --no-sync --package deskpet pytest apps/deskpet/tests -q` → **53 passed**（1.09s）；`uv run --no-sync ruff check apps/deskpet` → All checks passed!
+
+**偏差说明**：不改配置键名、数据结构、架构节点；`architecture-flow.mmd` 的 `DEC → MP` 边不变。本机 `reactions.json` 仍未配音乐路径，实际听感验证待填歌后进行。
+
+**待办更新**：不变；本批未提交改动在 2026-12-27 收尾并提交。
