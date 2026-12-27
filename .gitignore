@@ -18,7 +18,8 @@ tmp_pytest*/
 # Runtime data (DBs, logs, exports) — only the README is tracked
 data/*
 !data/README.md
-apps/*/data/
+apps/*/data/*
+!apps/*/data/README.md
 
 # gacore run_repl 启动即导出的图（test_cli 每个用例都会在 CWD 落一份）
 agent_graph.png
