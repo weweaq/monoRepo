@@ -132,4 +132,7 @@ def test_load_config_applies_defaults(tmp_path: Path) -> None:
     assert cfg["interval_seconds"] == 1.5
     assert cfg["console_url"] == "http://127.0.0.1:7861"
     assert cfg["observe_port"] == 8124
+    assert cfg["threshold"] == 0.68
+    assert cfg["jpeg_quality"] == 85
+    assert cfg["presence_hold_seconds"] == 3.0
     assert cfg["identity_map"] == {"张威": "me"}
