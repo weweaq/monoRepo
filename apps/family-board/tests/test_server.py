@@ -338,10 +338,27 @@ def test_oversized_body_closes_connection_without_desync(app: SimpleNamespace) -
 
 
 def test_invalid_content_length_closes_connection(app: SimpleNamespace) -> None:
+    cases = [
+        b"Content-Length: abc\r\n",
+        b"Content-Length: +5\r\n",
+        b"Content-Length: 5\r\nContent-Length: 6\r\n",
+        b"Transfer-Encoding: identity\r\n",
+    ]
+    for headers in cases:
+        request = b"POST /api/items HTTP/1.1\r\nHost: 127.0.0.1\r\n" + headers + b"\r\n"
+
+        raw = raw_exchange(app.port, request)
+
+        assert raw.count(b"HTTP/1.1 400") == 1, headers
+        assert raw.count(b"HTTP/1.1") == 1, headers
+        assert b"connection: close" in raw.lower(), headers
+
+
+def test_huge_content_length_rejected_without_draining(app: SimpleNamespace) -> None:
     request = (
         b"POST /api/items HTTP/1.1\r\n"
         b"Host: 127.0.0.1\r\n"
-        b"Content-Length: abc\r\n"
+        b"Content-Length: 2097152\r\n"
         b"\r\n"
     )
 

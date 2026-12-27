@@ -20,7 +20,7 @@ def test_migration_is_idempotent_and_tables_have_timestamps(db_path: Path) -> No
 
     conn = sqlite3.connect(db_path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == db.SCHEMA_VERSION == 1
         for table in ("members", "items"):
             cols = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
             assert {"created_at", "updated_at"} <= cols
@@ -31,7 +31,6 @@ def test_migration_is_idempotent_and_tables_have_timestamps(db_path: Path) -> No
 def test_today_cst_matches_shanghai_date() -> None:
     expected = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
     assert db.today_cst() == expected
-    assert db.SCHEMA_VERSION == 1
 
 
 def test_member_crud_and_auto_color(db_path: Path) -> None:

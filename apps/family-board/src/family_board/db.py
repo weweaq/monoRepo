@@ -88,10 +88,13 @@ def _migrate_v1(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+_MIGRATIONS = {1: _migrate_v1}
+
+
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version < 1:
-        _migrate_v1(conn)
+    for target in range(version + 1, SCHEMA_VERSION + 1):
+        _MIGRATIONS[target](conn)
 
 
 def connect(db_path: str | Path) -> sqlite3.Connection:

@@ -236,21 +236,23 @@ class Handler(BaseHTTPRequestHandler):
         # Read the whole body up front so early 4xx responses never leave unread
         # bytes on a keep-alive connection. When the body cannot be consumed
         # safely, close the connection and say so in the response.
-        transfer_encoding = (self.headers.get("Transfer-Encoding") or "").strip().lower()
-        if transfer_encoding and transfer_encoding != "identity":
+        raw_encodings = self.headers.get_all("Transfer-Encoding") or []
+        transfer_encodings = [value.strip() for value in raw_encodings if value.strip()]
+        if transfer_encodings:
             self.close_connection = True
             self._safe_send_json({"error": "不支持的传输编码"}, 400)
             return False
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
+        content_lengths = self.headers.get_all("Content-Length") or []
+        if len(content_lengths) > 1:
             self.close_connection = True
             self._safe_send_json({"error": "请求长度不合法"}, 400)
             return False
-        if length < 0:
+        raw_length = content_lengths[0].strip() if content_lengths else ""
+        if content_lengths and (not raw_length or not raw_length.isascii() or not raw_length.isdecimal()):
             self.close_connection = True
             self._safe_send_json({"error": "请求长度不合法"}, 400)
             return False
+        length = int(raw_length) if raw_length else 0
         if length > MAX_BODY_BYTES:
             if length <= MAX_DRAIN_BYTES:
                 self._discard_body(length)
