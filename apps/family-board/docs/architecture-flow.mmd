@@ -1,0 +1,52 @@
+%% family-board 应用架构图（单一真源，节点可回溯源码符号）
+%% 数据流: 浏览器 → HTTP API → db.py → SQLite；到期/截止信息由 domain.py 纯函数计算
+
+flowchart LR
+    subgraph Frontend["apps/family-board/public (原生 JS 单页)"]
+        IDX["index.html DOM 骨架"]
+        APP["app.js: loadState / render / mutate"]
+        FORM["app.js: openTaskModal / openFridgeModal / renderMembersModal"]
+    end
+
+    subgraph Server["apps/family-board/src/family_board/server.py (stdlib)"]
+        H["Handler._dispatch"]
+        STATE["build_state"]
+        STATIC["Handler._serve_static"]
+        LOG["JsonlLogger.log"]
+        MAKE["make_server / main"]
+    end
+
+    subgraph Domain["domain.py 纯函数"]
+        EXP["expiry_info"]
+        DUE["due_info"]
+        SUM["fridge_summary"]
+    end
+
+    subgraph Data["db.py → data/family_board.db (SQLite)"]
+        DBAPI["create_member / create_item / update_item / delete_member / clear_done / get_state"]
+        MIG["_migrate_v1 (PRAGMA user_version=1)"]
+        TBL["members / items"]
+    end
+
+    IDX --> APP
+    APP -->|"GET /api/state 每 10s 轮询"| H
+    FORM -->|"POST/PATCH/DELETE /api/members 或 /api/items"| H
+    APP -->|"GET / /app.js / /style.css"| STATIC
+    H -->|"/api/state"| STATE
+    STATE --> SUM
+    STATE --> EXP
+    STATE --> DUE
+    H --> DBAPI
+    DBAPI --> MIG
+    DBAPI --> TBL
+    STATE -->|"get_state"| DBAPI
+    H --> LOG
+    MAKE --> H
+    MAKE --> MIG
+
+    classDef entry fill:#eef2ff,stroke:#6366f1;
+    classDef core fill:#fff7ed,stroke:#f97316;
+    classDef store fill:#ecfdf5,stroke:#10b981;
+    class IDX,MAKE entry;
+    class APP,FORM,H,STATE,STATIC,EXP,DUE,SUM core;
+    class DBAPI,MIG,TBL,LOG store;

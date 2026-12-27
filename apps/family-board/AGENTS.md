@@ -1,0 +1,73 @@
+# AGENTS.md — family-board 包级约定
+
+> 本文件是 family-board 的特有约定，与根 AGENTS.md 配合使用。
+> 冲突时以根 AGENTS.md 为准，并提 ADR 修订。
+
+## 1. 项目定位
+
+家庭内网共用的轻量看板：多成员待办 + 冰箱食材保质期。服务端 stdlib only（`http.server` + `sqlite3`），前端原生 HTML/CSS/JS 零构建、无 CDN/外链字体；单页同源托管静态资源与 JSON API。默认绑定 `0.0.0.0:8130`（手机局域网访问是核心场景，属**有意的家庭内网暴露**）；无登录/鉴权/权限，数据只落本机 SQLite。
+
+## 2. 特有约定（本包独有，根规则未覆盖）
+
+### 2.1 技术约束
+- **stdlib only**：`dependencies = []`，不引第三方；前端不联网、零构建，改完即生效
+- **无鉴权**：家庭内网信任环境，任何设备操作直接生效；不做多家庭/权限/公网部署
+- **数据模型**：`items.kind` 仅 `task` / `fridge`；`status` 仅 `todo` / `done`（无 `doing`）；`assignee_id` 为空 =「全家」；删除成员时条目关联字段置空、条目保留
+- **到期规则单一真源**：`domain.expiry_info` / `fridge_summary` / `due_info` 纯函数；摘要口径「已过期 X · 今天到期 Y · 1–3 天后到期 Z（不含今天）」，`soon` 不含今天；卡片同时显示颜色 + 文字
+- **迁移**：R6，`_migrate_v1` + `PRAGMA user_version`；后续 schema 变更必须新增 `_migrate_v2` 并递增 `SCHEMA_VERSION`，禁止手工 ALTER 旧库
+
+### 2.2 前端不可破坏的交互契约
+- 10 秒轮询 + `visibilitychange` 刷新只重绘动态列表/摘要；**不得覆盖快捷输入框、关闭或重绘已打开的弹窗**
+- 删除条目、用掉了、扔掉了、清空已完成、删除成员均需确认；删除成员确认必须写明「名下 N 个条目将变为未分配（全家），历史完成人不再显示」
+- 「只看我的」作用于待办区与已完成区（保留「全家」条目），冰箱区不受影响；换人自动关闭并轻提示
+- 手机（< 900px）默认单列、冰箱区前置、无横向滚动、触控目标 ≥ 40px；≥ 900px 待办与已完成左右两栏、冰箱卡片并排
+- 连不上服务必须显示人话横幅 + 重试按钮，不暴露原始报错
+- 用户输入一律用 `textContent` 渲染（禁止拼 `innerHTML`）
+
+### 2.3 日志
+- 所有服务端日志走 `family_board.logger.JsonlLogger`（写 `logs/<runstamp>/app.jsonl` + 同步 UTF-8 JSONL 到 stdout 供 dev-console）；禁止 `print`
+- 每条含 `timestamp`（+08:00）/ `level` / `module` / `message`；错误带 `error_type` / `stack_trace` / `context`；敏感键自动掩码
+
+### 2.4 部署
+- dev-console 受管条目在 `apps/dev-console/services.json`：端口 8130 唯一，`match=["family_board","--port 8130"]`，`cwd=apps/family-board`，用 `.venv\Scripts\pythonw.exe -m family_board --host 0.0.0.0 --port 8130`；改 `services.json` 需重启 dev-console 生效
+- 运行时数据在 `data/`、日志在 `logs/`，均 gitignored；`data/README.md` 入库
+
+## 3. 代码地图
+
+| 符号 | 类型 | 位置 | 作用 |
+|------|------|------|------|
+| `expiry_info` / `fridge_summary` / `due_info` | fn | `src/family_board/domain.py` | 到期紧急度、摘要计数、截止日状态纯函数 |
+| `connect` / `init_db` / `_migrate_v1` / `get_state` | fn | `src/family_board/db.py` | 连接、迁移（user_version=1）、CRUD 与状态快照 |
+| `create_member` / `update_member` / `delete_member` | fn | `src/family_board/db.py` | 成员 CRUD、自动配色、删除置空引用并返回未分配计数 |
+| `create_item` / `update_item` / `delete_item` / `clear_done` | fn | `src/family_board/db.py` | 条目 CRUD、完成人/完成时间记录、清空已完成 |
+| `ValidationError` / `NotFoundError` / `ConflictError` | class | `src/family_board/db.py` | 映射 HTTP 400 / 404 / 409 |
+| `JsonlLogger.log` | fn | `src/family_board/logger.py` | JSONL 文件 + stdout，UTF-8，敏感字段掩码 |
+| `make_server` / `main` | fn | `src/family_board/server.py` | 创建 `FamilyBoardServer`、CLI 入口（默认 0.0.0.0:8130） |
+| `Handler` | class | `src/family_board/server.py` | 路由 `/api/*` 与静态前端，统一错误映射与日志 |
+| `build_state` / `_enrich_item` | fn | `src/family_board/server.py` | 给条目附加 `expiry` / `due` 并生成 `summary` |
+| `loadState` / `render` / `mutate` | fn | `public/app.js` | 串行状态刷新、分区渲染、带 pendingOps 的请求 |
+| `openTaskModal` / `openFridgeModal` / `renderMembersModal` / `openActorModal` | fn | `public/app.js` | 表单、成员管理、我是谁/换人弹窗 |
+| `askConfirm` / `toast` | fn | `public/app.js` | 统一确认弹窗与轻提示 |
+
+## 4. 目录结构
+
+```
+family-board/
+├── pyproject.toml        # workspace 成员 + [project.scripts] family-board
+├── .gitignore            # data/*（保留 README）+ logs/
+├── src/family_board/     # __init__ / domain / db / logger / server / __main__
+├── public/               # index.html / style.css / app.js（原生零构建）
+├── tests/                # test_expiry / test_db / test_logger / test_server
+├── data/                 # 运行时 SQLite（gitignored，留 README）
+├── docs/                 # ROADMAP.md / family-board-tech.md / architecture-flow.mmd
+└── AGENTS.md             # 本文件
+```
+
+## 5. 常用命令
+
+```powershell
+uv run --package family-board family-board
+uv run --no-sync pytest apps/family-board/tests -q
+uv run --no-sync ruff check apps/family-board
+# 访问: http://127.0.0.1:8130/ （局域网 http://<电脑IP>:8130/）
+```
