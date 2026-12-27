@@ -7,6 +7,7 @@ dependencies = []
 
 [project.scripts]
 family-board = "family_board.server:main"
+family-board-voice = "family_board.voice:main"
 
 [build-system]
 requires = ["setuptools>=68"]
