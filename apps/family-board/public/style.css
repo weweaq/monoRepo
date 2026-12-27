@@ -179,11 +179,11 @@ button:disabled {
   color: var(--orange-ink);
 }
 
-.desktop-only {
+.btn.desktop-only {
   display: none;
 }
 
-.mobile-only {
+.btn.mobile-only {
   display: inline-flex;
 }
 
@@ -1016,11 +1016,11 @@ textarea.text-input {
 
 /* ---------- responsive ---------- */
 @media (min-width: 700px) {
-  .desktop-only {
+  .btn.desktop-only {
     display: inline-flex;
   }
 
-  .mobile-only {
+  .btn.mobile-only {
     display: none;
   }
 
