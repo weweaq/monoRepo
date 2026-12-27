@@ -17,7 +17,9 @@
 
 如果今天只做一件：**第 1 件**。想做一个有即时反馈的小任务：**第 3 件**。
 
-## 1. 现状基线（2026-12-27 已核实）
+## 1. 现状基线（2026-12-27 17:24 快照）
+
+> 注：本节保留 17:24 快照语义；family-board 落地后的变化（6 个 app、dev-console 受管服务 10 条，重启 dev-console 后为 10 张卡）见文末 §7。
 
 | 项目 | 状态 |
 |---|---|
@@ -122,7 +124,7 @@
 **下一步**：
 
 - [x] 把 `check.ps1` 的 sync 行补成 `uv sync --all-packages --extra qq --extra vector`（2026-12-27 完成，提交 `6587855`）
-- [x] 在停掉使用这些依赖的服务后验证：`uv pip check`、`import huggingface_hub, sentence_transformers`（2026-12-27 实测 `extras ok`）
+- [x] 在停掉使用这些依赖的服务后验证：`uv pip check`、`import huggingface_hub, sentence_transformers`（2026-12-27 实测 `extras ok`；`uv pip check` 仅剩 1 条存量不兼容 `rapidocr-onnxruntime` 需 Python < 3.13，非本次引入）
 - [x] 跑一次完整门禁（2026-12-27 晚随 family-board 落地全仓复跑：ruff 全绿，pytest 2403 passed / 4 skipped，详见 family-board 路书）
 
 **完成标准**：一键门禁脚本与仓规一致；跑完不会剪掉 vector/qq extras。这个改动很小、收益高，适合插空做。
@@ -177,7 +179,7 @@
 ## 6. 来源索引
 
 - 仓级：[AGENTS.md](../AGENTS.md)、[项目地图 README](../README.md)、[monorepo 指导](./monorepo-guide.md)
-- 应用：[deskpet 路书](../apps/deskpet/docs/ROADMAP.md)、[deskpet README](../apps/deskpet/README.md)、[deskpet tech](../apps/deskpet/docs/deskpet-tech.md)、[withlanggraph 路书](../apps/withlanggraph/docs/ROADMAP.md)、[dev-console 路书](../apps/dev-console/docs/ROADMAP.md)、[checkself 路书](../apps/checkself/docs/ROADMAP.md)、[mermaid-viewer 路书](../apps/mermaid-viewer/docs/ROADMAP.md)
+- 应用：[deskpet 路书](../apps/deskpet/docs/ROADMAP.md)、[deskpet README](../apps/deskpet/README.md)、[deskpet tech](../apps/deskpet/docs/deskpet-tech.md)、[family-board 路书](../apps/family-board/docs/ROADMAP.md)、[withlanggraph 路书](../apps/withlanggraph/docs/ROADMAP.md)、[dev-console 路书](../apps/dev-console/docs/ROADMAP.md)、[checkself 路书](../apps/checkself/docs/ROADMAP.md)、[mermaid-viewer 路书](../apps/mermaid-viewer/docs/ROADMAP.md)
 - 设计稿：[Companion V2 计划](./companion-self-memory-v2-plan.md)、[Companion 生命周期](./companion-lifecycle.md)、[主动询问 4.0](../apps/withlanggraph/docs/proactive-inquiry-4.0-design.md)
 - 体检：[2026-11-07 报告](./dailyCheck/2026-11-07.md)
 
@@ -185,5 +187,5 @@
 
 - **P1-C 已完成**：`tools/scripts/check.ps1` sync 补 `--extra vector`（`6587855`），`uv sync --all-packages --extra qq --extra vector` 后实测 `huggingface_hub` / `sentence_transformers` 导入正常；结论已回写 [withlanggraph 路书](../apps/withlanggraph/docs/ROADMAP.md)。
 - **P2 的 11-07 体检三条小尾巴已完成**：`test_face_observe.py` 补 3 条默认值断言、`test_presence_event_is_frozen` 补 `FrozenInstanceError` 断言、README/tech 补 presence hold 说明（`ced41eb` / `733bcaf`），已回写 [deskpet 路书](../apps/deskpet/docs/ROADMAP.md)。
-- **新增仓内 app `family-board`**（家庭共用看板：成员待办 + 冰箱食材保质期，stdlib only，端口 8130）：设计稿经独立 agent 从用户视角审视 8 条阻塞问题修订并复审 PASS，已落地 DB/HTTP/前端/测试/文档并接入 dev-console 受管服务；详见 [family-board 路书](../apps/family-board/docs/ROADMAP.md)。仓内 app 增至 6 个。
+- **新增仓内 app `family-board`**（家庭共用看板：成员待办 + 冰箱食材保质期，stdlib only，端口 8130）：设计稿经独立 agent 从用户视角审视 8 条阻塞问题修订并复审 PASS，已落地 DB/HTTP/前端/测试/文档并接入 dev-console 受管服务（`apps/dev-console/services.json` 新增 `family-board` 条目）；详见 [family-board 路书](../apps/family-board/docs/ROADMAP.md)。仓内 app 增至 6 个；dev-console 受管服务 9 → 10 条，重启 dev-console 后仪表盘为 10 张卡（本次未重启用户运行中的 dev-console；`apps/dev-console/docs/ROADMAP.md` 含未提交 WIP，其本次变更记录暂缓补记）。
 - **未改动**：P0-1（dev-console 未提交 WIP 仍原样保留在工作区，未混入本次提交）、P0-2、P0-3、P1-A、P1-B、P1-D、P1-E 按原判断留给人工决策/执行。

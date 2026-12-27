@@ -27,15 +27,15 @@
 | `expiry_info(expires_on, today)` | `domain.py` | 返回 `{"state","label","days"}`，state ∈ `expired / today / soon / ok / none` |
 | `fridge_summary(items, today)` | `domain.py` | 统计 `{"expired","today","soon","total"}`，仅 `kind == "fridge"`，`soon` 不含今天 |
 | `due_info(due_date, today)` | `domain.py` | 返回 `{"state","label","days"}`，state ∈ `overdue / today / upcoming / none` |
-| `connect` / `init_db` / `_ensure_schema` / `_migrate_v1` | `db.py` | 连接（开启外键）、建表迁移（`PRAGMA user_version=1`） |
-| `today_cst` / `now_cst_text` | `db.py` | 东八区日期 `YYYY-MM-DD` 与时间 `YYYY-MM-DD HH:MM:SS`（`Asia/Shanghai`，无 tzdata 回退固定 +08:00） |
+| `connect` / `init_db` / `_ensure_schema` / `_migrate_v1` | `db.py` | 连接（开启外键、`timeout=10s`）、建表迁移（`_migrate_v1` 写 `PRAGMA user_version = 1`，`_ensure_schema` 逐级升级） |
+| `today_cst` | `db.py` | 东八区日期 `YYYY-MM-DD`（`Asia/Shanghai`，无 tzdata 回退固定 +08:00） |
 | `list_members` / `create_member` / `update_member` / `delete_member` | `db.py` | 成员 CRUD、自动配色（`PALETTE`）、重名 `ConflictError`、删除时关联字段置空并返回未分配条目数 |
 | `list_items` / `create_item` / `update_item` / `delete_item` / `clear_done` | `db.py` | 条目 CRUD、完成/重开记录、清空已完成（仅 `kind='task' AND status='done'`） |
 | `get_state` | `db.py` | `{"today","members","items"}` 原始状态 |
 | `ValidationError` / `NotFoundError` / `ConflictError` | `db.py` | 映射 HTTP 400 / 404 / 409 |
 | `JsonlLogger.log` | `logger.py` | 写 `logs/<runstamp>/app.jsonl` 并同步写 stdout；敏感键掩码 |
 | `_enrich_item` / `build_state` | `server.py` | 给 fridge 附 `expiry`、task 附 `due`；`build_state` 另附 `summary` |
-| `FamilyBoardServer` / `Handler` | `server.py` | 服务实例持有 `db_path`、`logger`；`Handler._dispatch` 统一路由、错误映射、日志 |
+| `FamilyBoardServer` / `Handler` | `server.py` | 服务实例持有 `db_path`、`logger`；`Handler._dispatch` 统一路由、错误映射、按真实状态码写日志；`_prepare_body` 预读/限制请求体，无法安全消费时回 400 + `Connection: close`；`_parse_id` 仅接受 ASCII 十进制数字 |
 | `make_server(db_path, host, port, logger)` | `server.py` | 初始化 DB 并返回 `FamilyBoardServer`（`port=0` 可用于测试） |
 | `main(argv)` | `server.py` | CLI：`--host`（默认 `0.0.0.0`）、`--port`（默认 `8130`）、`--db`（默认 `data/family_board.db`）、`--log-dir` |
 | `loadState` / `doLoad` / `applyState` / `render` | `app.js` | 串行化状态刷新链；只重绘列表/摘要/徽标 |
@@ -116,11 +116,11 @@ sequenceDiagram
 | `ConflictError`（成员重名） | `409` |
 | 其他异常 | `500 {"error": "服务器内部错误"}`，并写 ERROR 日志（含 `stack_trace`） |
 
-写请求在派发前由 `_read_body_bytes` 读完全部 body，避免早返回 4xx 时在 keep-alive 连接上残留未读字节。
+所有请求在派发前由 `_prepare_body` 处理 body，避免早返回 4xx 时在 keep-alive 连接上残留未读字节：`Content-Length` 正常时（含 GET 带 body）先读完再路由；`Content-Length` 非法、为负或 `Transfer-Encoding` 非 `identity`（如 `chunked`）时回 `400` 并关闭连接；`Content-Length > 64KiB` 时若 ≤ 1MiB 先读完丢弃再回 `400`，否则直接回 `400`，两种情况都带 `Connection: close` 并关闭连接。
 
 ## 5. 数据模型（SQLite）
 
-迁移：`_ensure_schema` 读取 `PRAGMA user_version`，`< 1` 时执行 `_migrate_v1`（`CREATE TABLE IF NOT EXISTS ...` + `PRAGMA user_version = 1`），幂等。每连接 `PRAGMA foreign_keys = ON`。
+迁移：`_ensure_schema` 读取 `PRAGMA user_version`，`< 1` 时执行 `_migrate_v1`（`CREATE TABLE IF NOT EXISTS ...` + `PRAGMA user_version = 1`），幂等。每个 `_migrate_vN` 只写自己的版本号 `PRAGMA user_version = N`，后续新增 `_migrate_v2` 时在 `_ensure_schema` 逐级判断，避免新库跳过中间迁移。每连接 `PRAGMA foreign_keys = ON`。
 
 **`members`**
 
@@ -170,11 +170,11 @@ sequenceDiagram
 
 ## 7. 前端交互要点
 
-- **顶部栏**：`我是谁` chip（`localStorage["fb_me"]` 存成员 id）+ 连接状态 + 刷新/成员管理（手机收进「更多」菜单）。
-- **吸顶摘要**：冰箱计数 + 待办未完成数（含逾期数）；点冰箱摘要平滑滚动到冰箱区。
-- **布局**：手机（< 900px）单列，`fridge-section` 通过 `order: -1` 前置（打开即见冰箱快捷添加）；≥ 900px `.board-main` 两栏（待办 / 已完成）+ 冰箱卡片 `auto-fill` 网格并排。触控目标 ≥ 40px，输入框 16px 防 iOS 缩放，`focus-visible` 可见，`prefers-reduced-motion` 降级。
+- **顶部栏**：`我是谁` chip（`localStorage["fb_me"]` 存成员 id）+ 连接状态 + 刷新/成员管理（`< 900px` 时收进「更多」菜单）。
+- **吸顶摘要**：冰箱计数 + 待办未完成数（含逾期数）；点冰箱摘要平滑滚动到冰箱区；摘要按钮与所有主操作触控目标 ≥ 40px。
+- **布局**：手机（< 900px）单列，`fridge-section` 通过 `order: -1` 前置（打开即见冰箱快捷添加）；≥ 900px `.board-main` 两栏（待办 / 已完成）+ 冰箱卡片 `auto-fill` 网格并排。输入框 16px 防 iOS 缩放，`focus-visible` 可见，`prefers-reduced-motion` 降级。
 - **只看我的**：`onlyMine` 状态；作用于待办与已完成（保留 `assignee_id === null` 的「全家」条目），顶部显示橙色筛选条「只看：{name}（我负责的 + 全家） ×」；冰箱区不受影响；换人（`setActor`）自动关闭并 toast 提示。
-- **待办**：快捷输入 + 可见「添加」按钮（保留回车）；「＋ 负责人 / 截止日 / 备注」与卡片「编辑」共用 `openTaskModal`。完成 → `PATCH status=done, actor_id=me`；已完成折叠区显示完成人与完成时间（`completed_by` 为空显示「未指定」），可「重新打开」或「清空已完成」（确认后 `DELETE /api/items/done`，文案说明全部 N 条且冰箱不受影响）。
+- **待办**：快捷输入 + 可见「添加」按钮（保留回车）；「＋ 负责人 / 截止日 / 备注」与卡片「编辑」共用 `openTaskModal`。未选「我是谁」时首次成功操作在 toast 末尾轻提示可点顶部选择（`actorHint`）。完成 → `PATCH status=done, actor_id=me`；已完成折叠区显示完成人与完成时间（`completed_by` 为空显示「未指定」）与负责人徽标（未指派显示「全家」），可「重新打开」或「清空已完成」（确认后 `DELETE /api/items/done`，文案说明全部 N 条且冰箱不受影响）；清空按钮禁用态始终由当前已完成数量决定。
 - **冰箱**：快捷添加的名称输入 + 到期 chips（今天 / 明天 / 3天后 / 7天后 / 无日期 / 自定义日期）；日期基于服务端 `state.today` 计算（`addDays`），默认选中「无日期」，提交后复位；「用掉了」「扔掉了」分别确认后 `DELETE /api/items/{id}`；「详细添加」/「编辑」走 `openFridgeModal`。
 - **成员管理**：新增只填名字（色板可选 / 默认自动配色）；编辑行内改名换色；删除确认文案含「名下 N 个条目将变为未分配（全家），历史完成人不再显示」，N 由前端按 `items.assignee_id === member.id` 统计（与后端 `unassigned` 口径一致）；若删除的是当前「我是谁」则清空 `fb_me` 与 `onlyMine`。
 - **安全渲染**：所有用户数据经 `el(tag, className, text)` / `textContent` 写入，不拼 `innerHTML`。
@@ -183,20 +183,20 @@ sequenceDiagram
 
 - 路径：`logs/<runstamp>/app.jsonl`（默认 `runstamp = YYYY-MM-DD-HHMMSS` 东八；`--log-dir` 可覆盖根目录）；每行一个 JSON：`timestamp`（ISO 带 `+08:00`）/ `level` / `module` / `message`，可选 `context`、`error_type`、`stack_trace`。
 - 同时写 stdout（`JsonlLogger.__init__` 对文本流 `reconfigure(encoding="utf-8")`），供 dev-console 日志面板采集；`pythonw` 无 stdout 时自动跳过不报错。
-- 敏感键（`api_key` / `password` / `token` / `secret` / `email` / `phone` / `authorization`）递归掩码为 `***`。
-- 写操作成功写 INFO（`"<METHOD> <path>"`）；校验失败写 WARNING；未捕获异常写 ERROR（含 `error_type`、`stack_trace`、`context`）。轮询 `GET /api/state` 不记日志避免刷屏。
-- 启动日志 `module=main` 的消息包含本机地址与局域网地址；`make_server` 在未传入 logger 时创建默认 `JsonlLogger()`。
+- 敏感键（`api_key` / `apikey` / `password` / `token` / `secret` / `email` / `phone` / `authorization`）递归掩码为 `***`。
+- 写操作成功写 INFO（`"<METHOD> <path>"`，`context.status` 为真实返回码 200/201）；校验失败写 WARNING；未捕获异常写 ERROR（含 `error_type`、`stack_trace`、`context`）。轮询 `GET /api/state` 不记日志避免刷屏。
+- 启动日志 `module=main` 包含本机地址；仅当 `--host 0.0.0.0` 时附加局域网地址（与 mermaid-viewer 一致）；`make_server` 在未传入 logger 时创建默认 `JsonlLogger()`。
 
 ## 9. 测试
 
 | 文件 | 覆盖 |
 |---|---|
 | `tests/test_expiry.py` | `expiry_info` 昨天/今天/3天/4天/None/非法日期；`fridge_summary` 不把今天算入 `soon` 且忽略 task；`due_info` 各状态 |
-| `tests/test_db.py` | 迁移幂等与时间列；成员 CRUD、自动配色、校验、重名；条目 CRUD/校验/完成与重开/fridge 忽略 status；删除成员置空引用与 `unassigned` 计数；清空已完成只删 done task；`get_state` |
+| `tests/test_db.py` | 迁移幂等与时间列；成员 CRUD、自动配色、校验、重名；条目 CRUD/校验/完成与重开/fridge 忽略 status；删除成员置空引用与 `unassigned` 仅计 assignee；未知 `actor_id` 报错；清空已完成只删 done task；`get_state` |
 | `tests/test_logger.py` | JSONL 文件 + stdout 一致、敏感字段掩码、错误字段、无 stdout 容错、强制 UTF-8 编码 |
-| `tests/test_server.py` | 临时 DB + 随机端口 + `urllib`：health/state/summary、成员与条目 CRUD、完成人/时间、删除成员计数、清空已完成、错误映射 400/404/409、静态页面 200 与关键标记 |
+| `tests/test_server.py` | 临时 DB + 随机端口 + `urllib`/raw socket：health/state/summary、成员与条目 CRUD、部分 PATCH 与重名、完成人/时间、删除成员计数、清空已完成、错误映射 400/404/409、静态页面 200 与关键标记、日志真实状态码、keep-alive 超大/非法/chunked body 400+关闭、GET 带 body 对齐、非 ASCII 数字 id 返回 404 |
 
-浏览器实测（2026-12-27，Playwright Chromium headless，脚本不入库）：desktop 1280×900 与 mobile 375×812 共 41 项断言，覆盖成员/我是谁/只看我的、任务全链路、冰箱 chips 与用掉了/扔掉了、摘要口径、弹窗输入保护、离线人话横幅与重连、删除成员确认文案、375px 无横向溢出与冰箱区前置，详见 ROADMAP。
+浏览器实测（2026-12-27，Playwright Chromium headless，脚本不入库）：desktop 1280×900、mobile 375×812 与 800×900 共 **44 项断言**，覆盖成员/我是谁/只看我的、任务全链路、冰箱 chips 与用掉了/扔掉了、摘要口径、弹窗输入保护、离线人话横幅与重连、删除成员确认文案、375px 无横向溢出与冰箱区前置、触控目标 ≥ 40px（含摘要按钮实际高度 41.7px）、800px 仍走手机顶栏（< 900px 断点）、清空已完成按钮禁用态，详见 ROADMAP。
 
 ## 10. 运行与边界
 

@@ -14,7 +14,7 @@
 - **无鉴权**：家庭内网信任环境，任何设备操作直接生效；不做多家庭/权限/公网部署
 - **数据模型**：`items.kind` 仅 `task` / `fridge`；`status` 仅 `todo` / `done`（无 `doing`）；`assignee_id` 为空 =「全家」；删除成员时条目关联字段置空、条目保留
 - **到期规则单一真源**：`domain.expiry_info` / `fridge_summary` / `due_info` 纯函数；摘要口径「已过期 X · 今天到期 Y · 1–3 天后到期 Z（不含今天）」，`soon` 不含今天；卡片同时显示颜色 + 文字
-- **迁移**：R6，`_migrate_v1` + `PRAGMA user_version`；后续 schema 变更必须新增 `_migrate_v2` 并递增 `SCHEMA_VERSION`，禁止手工 ALTER 旧库
+- **迁移**：R6，`_migrate_v1` + `PRAGMA user_version`；每个 `_migrate_vN` 只写自己的 `PRAGMA user_version = N`，后续 schema 变更必须新增 `_migrate_v2` 并递增 `SCHEMA_VERSION`、在 `_ensure_schema` 逐级调用，禁止手工 ALTER 旧库
 
 ### 2.2 前端不可破坏的交互契约
 - 10 秒轮询 + `visibilitychange` 刷新只重绘动态列表/摘要；**不得覆盖快捷输入框、关闭或重绘已打开的弹窗**

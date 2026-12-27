@@ -12,8 +12,11 @@ flowchart LR
         H["Handler._dispatch"]
         STATE["build_state"]
         STATIC["Handler._serve_static"]
-        LOG["JsonlLogger.log"]
         MAKE["make_server / main"]
+    end
+
+    subgraph Logging["apps/family-board/src/family_board/logger.py"]
+        LOG["JsonlLogger.log"]
     end
 
     subgraph Domain["domain.py 纯函数"]
