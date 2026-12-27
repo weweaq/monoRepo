@@ -121,9 +121,9 @@
 
 **下一步**：
 
-- [ ] 把 `check.ps1` 的 sync 行补成 `uv sync --all-packages --extra qq --extra vector`
-- [ ] 在停掉使用这些依赖的服务后验证：`uv pip check`、`import huggingface_hub, sentence_transformers`
-- [ ] 跑一次完整门禁
+- [x] 把 `check.ps1` 的 sync 行补成 `uv sync --all-packages --extra qq --extra vector`（2026-12-27 完成，提交 `6587855`）
+- [x] 在停掉使用这些依赖的服务后验证：`uv pip check`、`import huggingface_hub, sentence_transformers`（2026-12-27 实测 `extras ok`）
+- [x] 跑一次完整门禁（2026-12-27 晚随 family-board 落地全仓复跑：ruff 全绿，pytest 2403 passed / 4 skipped，详见 family-board 路书）
 
 **完成标准**：一键门禁脚本与仓规一致；跑完不会剪掉 vector/qq extras。这个改动很小、收益高，适合插空做。
 
@@ -155,7 +155,7 @@
 |---|---|
 | deskpet V2：`SpeechSource` 接 LLM、`ContextProvider` 接 Companion/langTrack | P1-A 结论为继续、且 P0 全部收口后再开 |
 | deskpet 多显示器/缩放复测、独立打包 | 先用起来；主屏稳定后再说 |
-| 11-07 体检的三条小尾巴：`test_face_observe` 默认值缺 3 条断言、`test_presence_event_is_frozen` 名不副实、README 未提 presence hold | 顺手修，不影响主线 |
+| 11-07 体检的三条小尾巴：`test_face_observe` 默认值缺 3 条断言、`test_presence_event_is_frozen` 名不副实、README 未提 presence hold | ✅ 2026-12-27 已修（`ced41eb` / `733bcaf`）；顺手修，不影响主线 |
 | `withlanggraph` lint 债 362 处、`checkself` lint 债 106 处、ruff 升级、混合换行 | 存量债，除非要改对应模块，不做专项 |
 | `amap-sdk`、`ga-logging` 等共享包提炼 | 暂缓；触发条件未到，别预防性抽象 |
 | Phase 3 迁入 generic-agent / claw1 / claw0 / py-wei / my-test-crew | 先给这 5 个做「还需要吗」的 go/no-go；没在用的项目宁可直接归档，不为迁完而迁 |
@@ -180,3 +180,10 @@
 - 应用：[deskpet 路书](../apps/deskpet/docs/ROADMAP.md)、[deskpet README](../apps/deskpet/README.md)、[deskpet tech](../apps/deskpet/docs/deskpet-tech.md)、[withlanggraph 路书](../apps/withlanggraph/docs/ROADMAP.md)、[dev-console 路书](../apps/dev-console/docs/ROADMAP.md)、[checkself 路书](../apps/checkself/docs/ROADMAP.md)、[mermaid-viewer 路书](../apps/mermaid-viewer/docs/ROADMAP.md)
 - 设计稿：[Companion V2 计划](./companion-self-memory-v2-plan.md)、[Companion 生命周期](./companion-lifecycle.md)、[主动询问 4.0](../apps/withlanggraph/docs/proactive-inquiry-4.0-design.md)
 - 体检：[2026-11-07 报告](./dailyCheck/2026-11-07.md)
+
+## 7. 2026-12-27 晚 · 本次收口更新
+
+- **P1-C 已完成**：`tools/scripts/check.ps1` sync 补 `--extra vector`（`6587855`），`uv sync --all-packages --extra qq --extra vector` 后实测 `huggingface_hub` / `sentence_transformers` 导入正常；结论已回写 [withlanggraph 路书](../apps/withlanggraph/docs/ROADMAP.md)。
+- **P2 的 11-07 体检三条小尾巴已完成**：`test_face_observe.py` 补 3 条默认值断言、`test_presence_event_is_frozen` 补 `FrozenInstanceError` 断言、README/tech 补 presence hold 说明（`ced41eb` / `733bcaf`），已回写 [deskpet 路书](../apps/deskpet/docs/ROADMAP.md)。
+- **新增仓内 app `family-board`**（家庭共用看板：成员待办 + 冰箱食材保质期，stdlib only，端口 8130）：设计稿经独立 agent 从用户视角审视 8 条阻塞问题修订并复审 PASS，已落地 DB/HTTP/前端/测试/文档并接入 dev-console 受管服务；详见 [family-board 路书](../apps/family-board/docs/ROADMAP.md)。仓内 app 增至 6 个。
+- **未改动**：P0-1（dev-console 未提交 WIP 仍原样保留在工作区，未混入本次提交）、P0-2、P0-3、P1-A、P1-B、P1-D、P1-E 按原判断留给人工决策/执行。

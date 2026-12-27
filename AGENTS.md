@@ -3,7 +3,7 @@
 > 本文件是全仓最高规则，对人和 AI 助手同等生效。
 > 包级 AGENTS.md（apps/*/AGENTS.md、packages/*/AGENTS.md）只能补充、不能冲突；冲突以本文件为准，修订需提 docs/decisions/ 下的 ADR。
 >
-> 当前状态：Phase 2 主力项目已迁入——`apps/` 现有 dev-console（09-04）、withlanggraph（09-05）、checkself（09-05）、mermaid-viewer（09-12）四个迁移成员 + deskpet（11-01，仓内新建非迁移）；`packages/` 尚未落地（共享包提炼暂缓）；其余项目按 Phase 3 逐个迁入。迁移路线图见 docs/monorepo-guide.md 第 7 章。
+> 当前状态：Phase 2 主力项目已迁入——`apps/` 现有 dev-console（09-04）、withlanggraph（09-05）、checkself（09-05）、mermaid-viewer（09-12）四个迁移成员 + deskpet（11-01，仓内新建非迁移）、family-board（12-27，仓内新建非迁移）；`packages/` 尚未落地（共享包提炼暂缓）；其余项目按 Phase 3 逐个迁入。迁移路线图见 docs/monorepo-guide.md 第 7 章。
 
 ## 1. 仓库定位与结构
 
