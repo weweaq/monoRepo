@@ -6528,3 +6528,15 @@ stub 消除，另把自己写的 600 条事件窗口用例缩到 20 条。
 **偏差说明**：无接口/数据流变更，不再依赖固定日期；tech 与架构图无需改。
 
 **待办更新**：不变。
+
+### 2026-12-27 · 门禁脚本 check.ps1 补 --extra vector
+
+**背景**：`docs/next-steps.md` P1-C：`tools/scripts/check.ps1` 的 sync 行只带 `--extra qq`，未带 `--extra vector`；按 AGENTS.md 踩坑 16，uv sync 会把未列出的 extras 当多余依赖 prune，可能导致 `huggingface_hub` / `sentence_transformers` 被剪掉、向量检索静默降级。
+
+**已完成**：`tools/scripts/check.ps1` 的 sync 行改为 `uv sync --all-packages --extra qq --extra vector`，头部注释补充 vector extra 说明（纯 ASCII）。
+
+**实测验证**：`uv sync --all-packages --extra qq --extra vector` 成功（Resolved 173 packages / Checked 151 packages）；`uv run --no-sync python -c "import huggingface_hub, sentence_transformers; print('extras ok')"` → `extras ok`；`uv run --no-sync ruff check apps packages tests` → All checks passed!
+
+**偏差说明**：仅改仓库级门禁脚本与注释，不涉及 withlanggraph 业务代码/接口/数据流，tech 与架构图无需改。
+
+**待办更新**：关闭 next-steps P1-C。
