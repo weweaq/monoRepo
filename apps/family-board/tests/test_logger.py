@@ -48,6 +48,15 @@ def test_logger_writes_jsonl_file_and_stdout_and_masks_secrets(tmp_path: Path) -
     assert second["context"] == {"path": "/api/items"}
 
 
+def test_logger_forces_utf8_on_text_stream(tmp_path: Path) -> None:
+    raw = io.BytesIO()
+    stream = io.TextIOWrapper(raw, encoding="gbk")
+    logger = JsonlLogger(log_dir=tmp_path, stream=stream, runstamp="run-utf8")
+    logger.log("INFO", "main", "中文日志")
+    stream.flush()
+    assert "中文日志" in raw.getvalue().decode("utf-8")
+
+
 def test_logger_tolerates_missing_stdout(tmp_path: Path) -> None:
     logger = JsonlLogger(log_dir=tmp_path, stream=None, runstamp="run")
     logger.log("INFO", "main", "hello")

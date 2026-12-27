@@ -50,6 +50,11 @@ class JsonlLogger:
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.path = self.run_dir / "app.jsonl"
         self._stream = sys.stdout if stream == "" else stream
+        if self._stream is not None:
+            try:
+                self._stream.reconfigure(encoding="utf-8")
+            except (AttributeError, ValueError, OSError):
+                pass
         self._lock = threading.Lock()
 
     def log(
