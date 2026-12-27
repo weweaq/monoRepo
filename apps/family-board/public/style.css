@@ -367,7 +367,7 @@ textarea.text-input {
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 6px;
-  min-height: 36px;
+  min-height: 40px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -1016,14 +1016,6 @@ textarea.text-input {
 
 /* ---------- responsive ---------- */
 @media (min-width: 700px) {
-  .btn.desktop-only {
-    display: inline-flex;
-  }
-
-  .btn.mobile-only {
-    display: none;
-  }
-
   .wrap {
     padding: 16px 20px 64px;
   }
@@ -1046,6 +1038,14 @@ textarea.text-input {
 }
 
 @media (min-width: 900px) {
+  .btn.desktop-only {
+    display: inline-flex;
+  }
+
+  .btn.mobile-only {
+    display: none;
+  }
+
   .layout {
     gap: 18px;
   }

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import re
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -28,9 +28,10 @@ def test_migration_is_idempotent_and_tables_have_timestamps(db_path: Path) -> No
         conn.close()
 
 
-def test_today_and_now_cst_text_formats() -> None:
-    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}", db.today_cst())
-    assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", db.now_cst_text())
+def test_today_cst_matches_shanghai_date() -> None:
+    expected = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+    assert db.today_cst() == expected
+    assert db.SCHEMA_VERSION == 1
 
 
 def test_member_crud_and_auto_color(db_path: Path) -> None:
@@ -184,6 +185,25 @@ def test_clear_done_only_removes_done_tasks(db_path: Path) -> None:
 
     assert deleted == 1
     assert {i["id"] for i in db.list_items(db_path)} == {todo["id"], fridge["id"]}
+
+
+def test_update_item_rejects_unknown_actor_on_done(db_path: Path) -> None:
+    task = db.create_item(db_path, kind="task", title="倒垃圾")
+    with pytest.raises(ValidationError):
+        db.update_item(db_path, task["id"], status="done", actor_id=999)
+
+
+def test_delete_member_only_counts_assigned_items(db_path: Path) -> None:
+    alice = db.create_member(db_path, "小明")
+    only_creator = db.create_item(db_path, kind="task", title="只创建", created_by=alice["id"])
+    assigned = db.create_item(db_path, kind="task", title="负责的", assignee_id=alice["id"])
+
+    unassigned = db.delete_member(db_path, alice["id"])
+
+    assert unassigned == 1
+    items = {i["id"]: i for i in db.list_items(db_path)}
+    assert items[only_creator["id"]]["created_by"] is None
+    assert items[assigned["id"]]["assignee_id"] is None
 
 
 def test_get_state_returns_today_members_and_items(db_path: Path) -> None:

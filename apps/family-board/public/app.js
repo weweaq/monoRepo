@@ -19,6 +19,7 @@
   let fridgeExpiryMode = "none";
   let confirmResolver = null;
   let toastTimer = null;
+  let actorHintShown = false;
   let stateChain = Promise.resolve();
 
   const $ = (id) => document.getElementById(id);
@@ -82,6 +83,12 @@
     }, 2600);
   }
 
+  function actorHint() {
+    if (me !== null || actorHintShown) return "";
+    actorHintShown = true;
+    return "（可点顶部「我是谁」记录操作人）";
+  }
+
   function askConfirm({ title, message, confirmLabel = "确定", cancelLabel = "取消", danger = false }) {
     return new Promise((resolve) => {
       confirmResolver = resolve;
@@ -131,10 +138,13 @@
       resp = await fetch(path, opts);
     } catch (err) {
       setOnline(false);
-      throw new Error("连不上看板，请确认电脑上的看板服务已启动");
+      const error = new Error("连不上看板，请确认电脑上的看板服务已启动");
+      error.isNetwork = true;
+      throw error;
     } finally {
       clearTimeout(timer);
     }
+    setOnline(true);
     let data = null;
     try {
       data = await resp.json();
@@ -145,7 +155,6 @@
       const message = data && data.error ? data.error : "操作失败，请稍后重试";
       throw new Error(message);
     }
-    setOnline(true);
     return data;
   }
 
@@ -170,7 +179,7 @@
       setOnline(true);
       applyState(data);
     } catch (err) {
-      setOnline(false);
+      if (err.isNetwork) setOnline(false);
       if (!silent) console.warn(err);
     }
   }
@@ -353,7 +362,7 @@
       doneBtn.disabled = true;
       await runAction(async () => {
         await mutate("PATCH", `/api/items/${item.id}`, { status: "done", actor_id: me });
-        toast(`已完成：${item.title}`);
+        toast(`已完成：${item.title}${actorHint()}`);
       });
     });
     const editBtn = el("button", "btn ghost small", "编辑");
@@ -377,7 +386,7 @@
     const who = memberName(item.completed_by, "未指定");
     const when = item.completed_at ? shortTime(item.completed_at) : "时间未知";
     meta.appendChild(el("span", "meta-soft", `完成人：${who} · ${when}`));
-    if (item.assignee_id !== null && item.assignee_id !== undefined) meta.appendChild(assigneeBadge(item.assignee_id));
+    meta.appendChild(assigneeBadge(item.assignee_id));
     if (item.note) meta.appendChild(el("span", "note-text", item.note));
     li.appendChild(meta);
 
@@ -567,7 +576,7 @@
           toast("已保存待办");
         } else {
           await mutate("POST", "/api/items", { kind: "task", ...payload, created_by: me });
-          toast("已添加待办");
+          toast(`已添加待办${actorHint()}`);
         }
         closeModal();
         await loadState({ silent: true });
@@ -631,7 +640,7 @@
           toast("已保存食材");
         } else {
           await mutate("POST", "/api/items", { kind: "fridge", ...payload, created_by: me });
-          toast("已添加食材");
+          toast(`已添加食材${actorHint()}`);
         }
         closeModal();
         await loadState({ silent: true });
@@ -960,7 +969,7 @@
       try {
         await mutate("POST", "/api/items", { kind: "task", title, created_by: me });
         input.value = "";
-        toast(`已添加待办：${title}`);
+        toast(`已添加待办：${title}${actorHint()}`);
         await loadState({ silent: true });
       } catch (err) {
         toast(err.message, "error");
@@ -997,7 +1006,7 @@
         input.value = "";
         $("quickFridgeCustomDate").value = "";
         setFridgeExpiryMode("none");
-        toast(`已记下：${title}`);
+        toast(`已记下：${title}${actorHint()}`);
         await loadState({ silent: true });
       } catch (err) {
         toast(err.message, "error");
@@ -1048,7 +1057,7 @@
       } catch (err) {
         toast(err.message, "error");
       } finally {
-        btn.disabled = false;
+        btn.disabled = state.items.filter((it) => it.kind === "task" && it.status === "done").length === 0;
       }
     });
 

@@ -20,6 +20,7 @@ DEFAULT_DB_PATH = APP_DIR / "data" / "family_board.db"
 PUBLIC_DIR = APP_DIR / "public"
 DEFAULT_PORT = 8130
 MAX_BODY_BYTES = 64 * 1024
+MAX_DRAIN_BYTES = 1024 * 1024
 
 _STATIC_FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -58,7 +59,7 @@ def build_state(db_path: str | Path) -> dict:
 
 
 def _parse_id(raw: str) -> int:
-    if not raw.isdigit():
+    if not raw or not raw.isascii() or not raw.isdecimal():
         raise NotFoundError("接口不存在")
     return int(raw)
 
@@ -95,6 +96,7 @@ class FamilyBoardServer(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 30
     server: FamilyBoardServer
 
     def log_message(self, fmt: str, *args: Any) -> None:
@@ -116,14 +118,10 @@ class Handler(BaseHTTPRequestHandler):
     def _dispatch(self, method: str) -> None:
         path = self.path.split("?", 1)[0]
         self._raw_body = b""
-        if method != "GET":
-            try:
-                self._raw_body = self._read_body_bytes()
-            except ValidationError as exc:
-                self._safe_send_json({"error": str(exc)}, 400)
-                return
+        if not self._prepare_body():
+            return
         try:
-            self._route(method, path)
+            status = self._route(method, path)
         except ValidationError as exc:
             self.server.logger.log(
                 "WARNING",
@@ -132,10 +130,13 @@ class Handler(BaseHTTPRequestHandler):
                 context={"method": method, "path": self.path, "error": str(exc)},
             )
             self._safe_send_json({"error": str(exc)}, 400)
+            return
         except NotFoundError as exc:
             self._safe_send_json({"error": str(exc)}, 404)
+            return
         except ConflictError as exc:
             self._safe_send_json({"error": str(exc)}, 409)
+            return
         except Exception as exc:
             self.server.logger.log(
                 "ERROR",
@@ -146,40 +147,39 @@ class Handler(BaseHTTPRequestHandler):
                 stack_trace=traceback.format_exc(),
             )
             self._safe_send_json({"error": "服务器内部错误"}, 500)
-        else:
-            if method != "GET":
-                self.server.logger.log("INFO", "server", f"{method} {path}", context={"status": 200})
+            return
+        if method != "GET":
+            self.server.logger.log("INFO", "server", f"{method} {path}", context={"status": status})
 
-    def _route(self, method: str, path: str) -> None:
+    def _route(self, method: str, path: str) -> int:
         if method == "GET":
-            self._route_get(path)
-        elif method == "POST":
-            self._route_post(path)
-        elif method == "PATCH":
-            self._route_patch(path)
-        elif method == "DELETE":
-            self._route_delete(path)
-        else:
-            raise NotFoundError("不支持的请求方法")
+            return self._route_get(path)
+        if method == "POST":
+            return self._route_post(path)
+        if method == "PATCH":
+            return self._route_patch(path)
+        if method == "DELETE":
+            return self._route_delete(path)
+        raise NotFoundError("不支持的请求方法")
 
-    def _route_get(self, path: str) -> None:
+    def _route_get(self, path: str) -> int:
         if path == "/api/health":
             self._send_json({"ok": True})
-            return
+            return 200
         if path == "/api/state":
             self._send_json(build_state(self.server.db_path))
-            return
+            return 200
         if path in _STATIC_FILES:
             self._serve_static(path)
-            return
+            return 200
         raise NotFoundError("接口不存在")
 
-    def _route_post(self, path: str) -> None:
+    def _route_post(self, path: str) -> int:
         if path == "/api/members":
             data = self._read_json()
             member = db.create_member(self.server.db_path, data.get("name"), data.get("color"))
             self._send_json({"member": member}, 201)
-            return
+            return 201
         if path == "/api/items":
             data = self._read_json()
             item = db.create_item(
@@ -193,10 +193,10 @@ class Handler(BaseHTTPRequestHandler):
                 expires_on=data.get("expires_on"),
             )
             self._send_json({"item": _enrich_item(item)}, 201)
-            return
+            return 201
         raise NotFoundError("接口不存在")
 
-    def _route_patch(self, path: str) -> None:
+    def _route_patch(self, path: str) -> int:
         parts = path.strip("/").split("/")
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "members":
             member_id = _parse_id(parts[2])
@@ -204,44 +204,77 @@ class Handler(BaseHTTPRequestHandler):
             kwargs = {key: data[key] for key in _PATCH_MEMBER_KEYS if key in data}
             member = db.update_member(self.server.db_path, member_id, **kwargs)
             self._send_json({"member": member})
-            return
+            return 200
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "items":
             item_id = _parse_id(parts[2])
             data = self._read_json()
             kwargs = {key: data[key] for key in _PATCH_ITEM_KEYS if key in data}
             item = db.update_item(self.server.db_path, item_id, **kwargs)
             self._send_json({"item": _enrich_item(item)})
-            return
+            return 200
         raise NotFoundError("接口不存在")
 
-    def _route_delete(self, path: str) -> None:
+    def _route_delete(self, path: str) -> int:
         if path == "/api/items/done":
             deleted = db.clear_done(self.server.db_path)
             self._send_json({"deleted": deleted})
-            return
+            return 200
         parts = path.strip("/").split("/")
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "members":
             member_id = _parse_id(parts[2])
             unassigned = db.delete_member(self.server.db_path, member_id)
             self._send_json({"ok": True, "unassigned": unassigned})
-            return
+            return 200
         if len(parts) == 3 and parts[0] == "api" and parts[1] == "items":
             item_id = _parse_id(parts[2])
             db.delete_item(self.server.db_path, item_id)
             self._send_json({"ok": True})
-            return
+            return 200
         raise NotFoundError("接口不存在")
 
-    def _read_body_bytes(self) -> bytes:
+    def _prepare_body(self) -> bool:
         # Read the whole body up front so early 4xx responses never leave unread
-        # bytes on a keep-alive connection (Windows raises ConnectionAbortedError).
+        # bytes on a keep-alive connection. When the body cannot be consumed
+        # safely, close the connection and say so in the response.
+        transfer_encoding = (self.headers.get("Transfer-Encoding") or "").strip().lower()
+        if transfer_encoding and transfer_encoding != "identity":
+            self.close_connection = True
+            self._safe_send_json({"error": "不支持的传输编码"}, 400)
+            return False
         try:
             length = int(self.headers.get("Content-Length") or 0)
-        except ValueError as exc:
-            raise ValidationError("请求长度不合法") from exc
-        if length < 0 or length > MAX_BODY_BYTES:
-            raise ValidationError("请求内容过大")
-        return self.rfile.read(length) if length else b""
+        except ValueError:
+            self.close_connection = True
+            self._safe_send_json({"error": "请求长度不合法"}, 400)
+            return False
+        if length < 0:
+            self.close_connection = True
+            self._safe_send_json({"error": "请求长度不合法"}, 400)
+            return False
+        if length > MAX_BODY_BYTES:
+            if length <= MAX_DRAIN_BYTES:
+                self._discard_body(length)
+            self.close_connection = True
+            self._safe_send_json({"error": f"请求内容过大（上限 {MAX_BODY_BYTES} 字节）"}, 400)
+            return False
+        if length:
+            try:
+                self._raw_body = self.rfile.read(length)
+            except OSError:
+                self.close_connection = True
+                return False
+        return True
+
+    def _discard_body(self, length: int) -> None:
+        remaining = length
+        try:
+            while remaining > 0:
+                chunk = self.rfile.read(min(65536, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass
 
     def _read_json(self) -> dict:
         raw = self._raw_body or b"{}"
@@ -264,6 +297,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-cache")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
@@ -273,6 +308,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(body)
 
@@ -306,13 +343,14 @@ def main(argv: list[str] | None = None) -> None:
     httpd = make_server(args.db, host=args.host, port=args.port, logger=logger)
     port = httpd.server_address[1]
     local_url = f"http://127.0.0.1:{port}/"
-    lan_url = f"http://{_lan_ip()}:{port}/"
-    logger.log(
-        "INFO",
-        "main",
-        f"家庭看板已启动：本机 {local_url} ，局域网 {lan_url}",
-        context={"bind": f"{args.host}:{port}", "db": str(args.db)},
-    )
+    context = {"bind": f"{args.host}:{port}", "db": str(args.db), "local_url": local_url}
+    if args.host == "0.0.0.0":
+        lan_url = f"http://{_lan_ip()}:{port}/"
+        context["lan_url"] = lan_url
+        message = f"家庭看板已启动：本机 {local_url} ，局域网 {lan_url}"
+    else:
+        message = f"家庭看板已启动：本机 {local_url}"
+    logger.log("INFO", "main", message, context=context)
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

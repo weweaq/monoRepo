@@ -56,10 +56,6 @@ def today_cst() -> str:
     return datetime.now(_CST).strftime("%Y-%m-%d")
 
 
-def now_cst_text() -> str:
-    return datetime.now(_CST).strftime("%Y-%m-%d %H:%M:%S")
-
-
 _SCHEMA_V1 = """
 CREATE TABLE IF NOT EXISTS members (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -88,7 +84,7 @@ CREATE TABLE IF NOT EXISTS items (
 
 def _migrate_v1(conn: sqlite3.Connection) -> None:
     conn.executescript(_SCHEMA_V1)
-    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+    conn.execute("PRAGMA user_version = 1")
     conn.commit()
 
 
@@ -101,7 +97,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
 def connect(db_path: str | Path) -> sqlite3.Connection:
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(path))
+    conn = sqlite3.connect(str(path), timeout=10.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     _ensure_schema(conn)

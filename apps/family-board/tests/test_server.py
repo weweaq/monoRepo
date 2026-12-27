@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import socket
 import threading
 import urllib.error
 import urllib.request
@@ -24,9 +25,17 @@ def app(tmp_path: Path) -> Iterator[SimpleNamespace]:
     httpd = make_server(db_path, host="127.0.0.1", port=0, logger=logger)
     thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
-    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    port = httpd.server_address[1]
+    base = f"http://127.0.0.1:{port}"
     try:
-        yield SimpleNamespace(base=base, db_path=db_path, logger=logger, stream=stream, log_dir=tmp_path / "logs")
+        yield SimpleNamespace(
+            base=base,
+            port=port,
+            db_path=db_path,
+            logger=logger,
+            stream=stream,
+            log_dir=tmp_path / "logs",
+        )
     finally:
         httpd.shutdown()
         httpd.server_close()
@@ -56,6 +65,22 @@ def call(
 
 def today_plus(days: int) -> str:
     return (date.fromisoformat(db.today_cst()) + timedelta(days=days)).isoformat()
+
+
+def raw_exchange(port: int, payload: bytes) -> bytes:
+    chunks: list[bytes] = []
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+        sock.settimeout(5)
+        sock.sendall(payload)
+        while True:
+            try:
+                data = sock.recv(65536)
+            except OSError:
+                break
+            if not data:
+                break
+            chunks.append(data)
+    return b"".join(chunks)
 
 
 def test_health_and_empty_state(app: SimpleNamespace) -> None:
@@ -120,7 +145,14 @@ def test_member_endpoints(app: SimpleNamespace) -> None:
 
     log_file = app.log_dir / "test" / "app.jsonl"
     records = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
-    assert any(r["message"].startswith("POST /api/members") for r in records)
+    assert any(
+        r["message"].startswith("POST /api/members") and r.get("context", {}).get("status") == 201
+        for r in records
+    )
+    assert any(
+        r["message"].startswith("DELETE /api/members") and r.get("context", {}).get("status") == 200
+        for r in records
+    )
 
 
 def test_member_delete_reports_unassigned(app: SimpleNamespace) -> None:
@@ -253,3 +285,120 @@ def test_error_mapping(app: SimpleNamespace) -> None:
     status, body = call(app.base, "PATCH", f"/api/items/{task['id']}", {"status": "doing"})
     assert status == 400
     assert body["error"]
+
+    status, body = call(app.base, "POST", "/api/items", {"kind": "task", "title": "x", "created_by": 999})
+    assert status == 400
+    status, body = call(app.base, "PATCH", f"/api/items/{task['id']}", {"status": "done", "actor_id": 999})
+    assert status == 400
+    status, body = call(app.base, "DELETE", "/api/items/999")
+    assert status == 404
+    assert body["error"]
+
+
+def test_member_partial_patch_and_conflicts(app: SimpleNamespace) -> None:
+    alice = call(app.base, "POST", "/api/members", {"name": "小明"})[1]["member"]
+    bob = call(app.base, "POST", "/api/members", {"name": "小红"})[1]["member"]
+
+    status, body = call(app.base, "PATCH", f"/api/members/{alice['id']}", {"name": "小刚"})
+    assert status == 200
+    assert body["member"]["name"] == "小刚"
+    assert body["member"]["color"] == alice["color"]
+
+    status, body = call(app.base, "PATCH", f"/api/members/{alice['id']}", {"color": "#AABBCC"})
+    assert status == 200
+    assert body["member"]["name"] == "小刚"
+    assert body["member"]["color"] == "#aabbcc"
+
+    status, body = call(app.base, "PATCH", f"/api/members/{bob['id']}", {"name": "小刚"})
+    assert status == 409
+    assert body["error"]
+
+    status, body = call(app.base, "PATCH", "/api/members/999", {"name": "无名"})
+    assert status == 404
+
+
+def test_oversized_body_closes_connection_without_desync(app: SimpleNamespace) -> None:
+    body = b"x" * 70000
+    request = (
+        "POST /api/items HTTP/1.1\r\n"
+        "Host: 127.0.0.1\r\n"
+        "Content-Type: application/json\r\n"
+        f"Content-Length: {len(body)}\r\n"
+        "Connection: keep-alive\r\n"
+        "\r\n"
+    ).encode("ascii") + body + b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+
+    raw = raw_exchange(app.port, request)
+
+    assert raw.count(b"HTTP/1.1 400") == 1
+    assert b"414" not in raw
+    assert raw.count(b"HTTP/1.1") == 1
+    assert b"connection: close" in raw.lower()
+    assert '"error"' in raw.decode("utf-8", errors="replace")
+
+
+def test_invalid_content_length_closes_connection(app: SimpleNamespace) -> None:
+    request = (
+        b"POST /api/items HTTP/1.1\r\n"
+        b"Host: 127.0.0.1\r\n"
+        b"Content-Length: abc\r\n"
+        b"\r\n"
+    )
+
+    raw = raw_exchange(app.port, request)
+
+    assert raw.count(b"HTTP/1.1 400") == 1
+    assert raw.count(b"HTTP/1.1") == 1
+    assert b"connection: close" in raw.lower()
+
+
+def test_chunked_body_rejected_and_connection_closed(app: SimpleNamespace) -> None:
+    request = (
+        b"POST /api/items HTTP/1.1\r\n"
+        b"Host: 127.0.0.1\r\n"
+        b"Transfer-Encoding: chunked\r\n"
+        b"\r\n"
+        b"2\r\n{}\r\n"
+        b"0\r\n\r\n"
+    )
+
+    raw = raw_exchange(app.port, request)
+
+    assert raw.count(b"HTTP/1.1 400") == 1
+    assert raw.count(b"HTTP/1.1") == 1
+    assert b"connection: close" in raw.lower()
+
+
+def test_get_with_body_keeps_keepalive_aligned(app: SimpleNamespace) -> None:
+    request = (
+        b"GET /api/health HTTP/1.1\r\n"
+        b"Host: 127.0.0.1\r\n"
+        b"Content-Length: 5\r\n"
+        b"\r\n"
+        b"hello"
+        b"GET /api/state HTTP/1.1\r\n"
+        b"Host: 127.0.0.1\r\n"
+        b"Connection: close\r\n"
+        b"\r\n"
+    )
+
+    raw = raw_exchange(app.port, request)
+
+    assert raw.count(b"HTTP/1.1 200") == 2
+
+
+def test_unicode_digit_id_returns_404_not_500(app: SimpleNamespace) -> None:
+    request = (
+        b"PATCH /api/items/\xb2 HTTP/1.1\r\n"
+        b"Host: 127.0.0.1\r\n"
+        b"Content-Type: application/json\r\n"
+        b"Content-Length: 2\r\n"
+        b"Connection: close\r\n"
+        b"\r\n"
+        b"{}"
+    )
+
+    raw = raw_exchange(app.port, request)
+
+    assert raw.count(b"HTTP/1.1 404") == 1
+    assert b"500" not in raw
