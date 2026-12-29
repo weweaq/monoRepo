@@ -2289,6 +2289,29 @@ flowchart LR
 - CombinedTrigger：keyword 优先且不触发 vector（省 LLM）；vector 补语义漏抓。
 - patch 目标注意：函数内 `from gacore import vector_store`，须 patch `gacore.vector_store`（非 `.memory_maintenance.vector_store`）。21 passed（含 memory_maintenance 全量），ruff 零告警。
 
+### 9.25.1 修复回复被记忆维护阻塞（2026-12-28）
+
+**事故**：2026-12-28 23:23:14 QQ 收到「哈喽」；LLM 快回复 23:23:17 已完成（1355 ms，正文已生成），实际发送直到 23:25:33 才发生（延迟 136 s）。当场 `logs/2026-12-28/memory_maintenance.jsonl` 记 `ms: 134522`；历史同日文件里 60–199 s 的记录大量存在（最高 198831 ms，2026-10-04）。
+
+**根因（三处叠加）**：
+
+1. **同步节点卡在回复关键路径**：`graph.build_graph` 拓扑固定 `process → memory_maintain → cleanup_images → END`，`memory_maintain` 同步执行 `trigger.probe`（未命中关键词会走 `VectorTrigger` → `vector_store.nearby` → `embedding._load_model` 惰性 `from sentence_transformers import SentenceTransformer`；现场日志 23:25:27 才打出 `loading embedding model`，服务内冷导入耗时约 130 s；本机 uv 环境实测 98 s）+ `build_llm_judge` + judge LLM。`frontends/qq.py::_stream_agent` 的 `async for ... graph.astream(...)` 要等整张图结束才调 `_deliver_reply_batch`，于是回复被维护任务同步拖住。
+2. **时间戳锚点污染向量查询**：`graph._last_user_text` 原只经 `_text_without_markers` 去掉 `[IMAGE:]`，未去掉 QQ 入口注入的 `[本条消息真实时间 ...]` 首行。带日期锚点的「哈喽」embedding 与带日期的旧画像行余弦相似度 0.62–0.67（纯「哈喽」top sim 0.461，distance 0.539 > threshold 0.45 不命中），误触发 3 条无关画像行进入 judge（30k 字符 prompt ≈ 24.5k input tokens）并返回 NOOP。
+3. **审计 rollup 必崩**：`memory_audit.record_audit` 把字符串动作传进只加整数的 `_bump_counter(state, "by_action", _action_key(res))`，首日 `_load_state` 返回 `{"by_action": {}}` → `{} + "NOOP"` 抛 `TypeError`；而 `except (OSError, ValueError)` 没接住，导致每轮都打 `memory_maintain gate failed` 且 `memory_maintenance_state.json` 从未写出。
+
+**修复**：
+
+- `graph.py`：
+  - `memory_maintain(state, cfg=None)` 改为**派发即返回**：去 guest 判断后，起 daemon 线程 `_maintenance_worker(cfg, last)`，节点立即 `return {}`；后台由 `_MAINTENANCE_LOCK` 串行执行 `_run_maintenance(cfg, last)`（trigger → judge → `apply/persist_entry` → `record_audit`）。
+  - 新增 `wait_for_memory_maintenance(timeout=None)`：测试/收尾排空后台线程用，生产路径不等待。
+  - `build_graph` 用 `_maintain_node` 闭包把 `resolved_cfg` 传入节点（优先级：显式 cfg > `_memory_cfg` ContextVar > `Config.default()`），避免 `build_graph(cfg=tmp)` 的图在后台落到真实默认配置。
+  - `_maintenance_text` 在 `_last_user_text` 中去掉 `[IMAGE:]` 与首行 `[本条消息真实时间 ...]` 锚点，向量触发/judge 只看用户原文。
+- `memory_audit.py`：`by_action` 改为嵌套计数 `_bump_action(state, action)`；`_bump_counter`、`touched_files` 对坏类型自愈（非法值归零/空列表）；`record_audit` 兜底改为 `except Exception`，维持"审计失败绝不打断对话"。
+- 测试封闭性（`tests/conftest.py`）：全局 stub `vector_store` 的 `nearby/nearby_episodic/recall_context/ensure_schema/sync_*`（禁真实 bge 模型与 pgvector）；默认 `graph.build_llm_judge` 返回 NOOP judge（禁真实 LLM）；每个用例结束 `wait_for_memory_maintenance(timeout=10)` 排空后台；已导入 qq 的用例把 `qq.Config.default()` 指向 `tmp_path/qq-isolation`（禁真实 `memory/qq_chat_log.jsonl` 与 `data/qq_known_users.json` 被测试污染）。
+- `tests/test_memory_maintenance.py`：新增 7 例——节点慢维护时不阻塞返回（<0.5 s + 后台完成）、时间戳剥离、图级 invoke 不被慢维护阻塞（<1 s）、`build_graph(cfg=...)` 固定节点 cfg、`record_audit` `by_action` rollup / 坏 state 自愈 / 意外异常不抛出；原 2 个节点用例改为等待后台完成。
+
+**实测验证**：`uv run pytest apps/withlanggraph/tests -q` → **2264 passed, 1 warning**（145.63 s）；`uv run ruff check ...` → All checks passed；`test_memory_maintenance.py` 单文件 27 passed（22.42 s，含此前真实 bge 加载导致的 31 s 用例已消除）。
+
 ## 9.26 分层记忆：Semantic + Episodic 双表并行召回（RAG 背景，2026-09-09）
 
 阶段二把**长期稳定画像**（semantic）向量化用于触发判定，但记忆仍是"单一表 + 单一用途"。本节把

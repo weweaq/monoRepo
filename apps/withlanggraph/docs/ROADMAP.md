@@ -6540,3 +6540,30 @@ stub 消除，另把自己写的 600 条事件窗口用例缩到 20 条。
 **偏差说明**：仅改仓库级门禁脚本与注释，不涉及 withlanggraph 业务代码/接口/数据流，tech 与架构图无需改。
 
 **待办更新**：关闭 next-steps P1-C。
+
+### 2026-12-28 · 修复 QQ 回复被 memory_maintain 同步阻塞（134 s）
+
+**背景**：用户反馈 `gacore`（QQ bot）像断连；日志核查：23:20:11 bot ready、23:23:14 收到「哈喽」、23:23:17 快回复 LLM 仅 1355 ms 已生成正文，但 23:25:33 才发出（延迟 136 s）；`logs/2026-12-28/memory_maintenance.jsonl` 记 `ms: 134522`。历史同类记录最高 198831 ms。
+
+**根因**：
+
+1. `graph.build_graph` 固定 `process → memory_maintain → cleanup_images → END`，`memory_maintain` 同步执行；`qq._stream_agent` 等 `graph.astream` 整图结束才 `_deliver_reply_batch`。现场 embedding 日志 23:25:27 才出现 `loading embedding model`——`VectorTrigger` 路径里 `from sentence_transformers import SentenceTransformer` 冷导入在服务内耗时约 130 s（本机 uv 环境实测 98 s），叠加 judge LLM，整节点 134.5 s。
+2. `_last_user_text` 未去 QQ 注入的 `[本条消息真实时间 ...]` 首行：带日期锚点的「哈喽」embedding 命中 3 条带日期旧画像（sim 0.62–0.67；纯「哈喽」top sim 0.461 不命中 threshold 0.45），白跑 30k 字符（≈24.5k input tokens）judge 得 NOOP。
+3. `memory_audit.record_audit` 调 `_bump_counter(state, "by_action", "NOOP")` → `{} + "NOOP"` 抛 `TypeError` 且未被 `except (OSError, ValueError)` 捕获，每轮报 `memory_maintain gate failed`，`memory_maintenance_state.json` 永不生成。
+
+**已完成**：
+
+- `src/gacore/graph.py`：`memory_maintain` 改为起 daemon 线程 `_maintenance_worker` 后立即 `return {}`，后台 `_MAINTENANCE_LOCK` 串行跑 `_run_maintenance`（trigger → judge → `apply/persist_entry` → `record_audit`）；新增 `wait_for_memory_maintenance(timeout=None)`；`build_graph` 通过 `_maintain_node` 闭包把 `resolved_cfg` 钉入节点；`_maintenance_text` 去掉 `[IMAGE:]` 与首行时间戳锚点。
+- `src/gacore/memory_audit.py`：`_bump_action` 嵌套计数 `by_action`；`_bump_counter`/`touched_files` 坏类型自愈；`record_audit` 兜底改 `except Exception`。
+- `tests/conftest.py`：全局 stub 向量库真实读写/召回、默认 NOOP judge、用例结束排空后台维护线程、隔离已导入 qq 的 `Config.default()` 到 tmp（止住测试写真实 `memory/qq_chat_log.jsonl` 与 `data/qq_known_users.json`）。
+- `tests/test_memory_maintenance.py`：新增 7 个回归用例（节点/图级不阻塞、时间戳剥离、cfg 钉定、audit rollup/自愈/不抛），原节点用例加后台等待。
+
+**实测验证**：
+
+- `uv run pytest apps/withlanggraph/tests -q` → **2264 passed, 1 warning**（145.63 s）
+- `uv run ruff check apps/withlanggraph/src/gacore/graph.py apps/withlanggraph/src/gacore/memory_audit.py apps/withlanggraph/tests/conftest.py apps/withlanggraph/tests/test_memory_maintenance.py` → All checks passed!
+- 单文件 `test_memory_maintenance.py` 27 passed（22.42 s）；此前因真实 bge 加载导致的 31 s 用例已消除（全在 conftest stub）。
+
+**偏差说明**：`frontends/qq.py` 未改——维护移出关键路径后图在 `process` 后迅速返回，`_stream_agent` 仍在图结束后发送回复，行为不变。历史已写入真实 `memory/qq_chat_log.jsonl` 的 `user-1`/`admin-1` 测试残留（2026-12-27）未擅自删除，留待确认。后台线程为 daemon，进程退出时未完成的维护可能中断（best-effort，符合原节点契约）。
+
+**待办更新**：完成 QQ 回复延迟修复；新增遗留项：确认后清理历史测试写入真实聊天日志/known_users 的 `user-1`/`admin-1` 残留。

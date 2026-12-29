@@ -37,7 +37,7 @@ flowchart TD
                 MD <-->|"reAct 循环<br/>until END/tool 结束"| TN
             end
 
-            PR --> MMX["④ memory_maintain<br/>process 回答后每次自动触发:<br/>CombinedTrigger=keyword 门命中<br/>OR vector 语义召回<br/>(k=3, threshold=0.45)<br/>任一命中才进 LLM judge"]
+            PR --> MMX["④ memory_maintain<br/>process 回答后异步派发(daemon 线程):<br/>节点立即 return {} · 不阻塞回复发送<br/>_last_user_text 去 [IMAGE:]/首行时间戳<br/>后台串行 _run_maintenance:<br/>CombinedTrigger=keyword 门命中<br/>OR vector 语义召回(k=3, threshold=0.45)<br/>任一命中才进 LLM judge"]
             MMX --> CU["⑤ cleanup_images<br/>去 [IMAGE:]标记·清 pending_images<br/>清 rollover_context/output_mode"]
         end
 
@@ -48,14 +48,15 @@ flowchart TD
         end
     end
 
-    subgraph MM["③ 记忆维护  (memory_maintain 内部流程)"]
+    subgraph MM["③ 记忆维护  (memory_maintain 后台流程)"]
         direction TB
-        TR["trigger<br/>CombinedTrigger<br/>(keyword 门 OR 语义召回)"]
+        DISP["memory_maintain 节点<br/>起 daemon 线程 _maintenance_worker<br/>节点立即 return {}"] --> TR
+        TR["_run_maintenance (后台 · _MAINTENANCE_LOCK 串行)<br/>trigger: CombinedTrigger<br/>(keyword 门 OR 语义召回)"]
         TR -->|"未触发 → 返回 no-op<br/>(不打断对话)"| TRN["no-op"]
         TR -->|"已触发"| JD["judge (LLM)<br/>判定 MERGE / NEW / NOOP"]
         JD --> AP["apply + persist_entry<br/>唯一写入口<br/>写 global_mem + facts +<br/>向量同步 pgvector<br/>(全量 sync_portrait +<br/>当次增量 sync_line;<br/>失败→recall.jsonl)"]
         JD -->|"NOOP"| TRN
-        AP --> AU["record_audit<br/>→ memory_audit"]
+        AP --> AU["record_audit<br/>→ memory_audit<br/>(by_action 嵌套计数·best-effort)"]
     end
 
     subgraph TOOLS["工具集 tools/ (process 的 tool 节点可调用, 按职能归并)"]
