@@ -130,6 +130,19 @@ sequenceDiagram
 - `type` **不做枚举限制**（`schemas.py:1-3`）：客户端持续扩展新类型，服务端按 JSON 原文落库，分析层自行区分——契约符合性由 A① 的 `contract_coverage` 表事后校验，而非入库拦截。
 - 后台周期 ETL：FastAPI lifespan（`_make_lifespan`）起 daemon 线程，间隔 `LANGTRACK_ETL_INTERVAL_SECONDS`（默认 1800s）、单次超时 `LANGTRACK_ETL_TIMEOUT_SECONDS`（默认 180s，2026-10-22 实测最慢 121.9s，旧默认 120s 会偶发砍掉一个周期）；以 `subprocess` 方式跑 `python -m gacore.langTrack.etl`，失败仅记日志**不阻塞接收**。
 
+### 2.1.1 Android 17 本地网络权限（客户端前置条件）
+
+Android 17（API 37）对 `targetSdk ≥ 37` 的应用启用 Local Network Protection：访问 `192.168.0.0/16` 等局域网地址（含 `POST http://<PC>:8000/ingest`）必须持有 `android.permission.ACCESS_LOCAL_NETWORK` 运行时权限。weiCheckApp 的 `targetSdk=37`；未声明/未授权时系统静默丢 SYN，`HttpURLConnection` 只看到 5s connect timeout（`failed to connect to /192.168.x.x (port 8000) ... after 5000ms`），服务端无请求日志、PC 抓包也无该连接的任何包。
+
+客户端实现（weiCheckApp）：
+
+- `app/src/main/AndroidManifest.xml` 声明 `ACCESS_LOCAL_NETWORK`
+- `LocalNetworkPermission.kt`：`MIN_SDK = 37`、`isRequired(sdkInt)`、`isGranted(sdkInt, permissionResult)` / `isGranted(context)`、`DENIED_MESSAGE`
+- `MainActivity.requestMissingPermissions()` 在 API 37+ 把该权限加入申请列表；`onSyncNowClick()` 对未授权先 launch `ActivityResultContracts.RequestPermission()`，回调后再 `syncNow()`
+- `SyncManager.syncNow()` 以 `LocalNetworkPermission.isGranted(context)` 做门禁：未授权时 `lastError = LocalNetworkPermission.DENIED_MESSAGE` 并直接返回，不发请求（避免 UI/周期任务反复 5s 超时）
+
+判据（2026-12-30 实测）：手机 shell 的 `curl http://192.168.9.108:8000/health` 为 200，App UID（`run-as com.wei.checkapp`）同地址 curl 8s 超时；`cmd appops get com.wei.checkapp` 的 `ACCESS_LOCAL_NETWORK` UID 模式为 `ignore`；PC 端 Npcap 抓不到 App 发起的任何 `tcp port 8000` 包。授权后同一 App UID curl 返回 200，服务端 `/ingest` 连续成功入库。
+
 ### 2.2 启动方式
 
 ```powershell

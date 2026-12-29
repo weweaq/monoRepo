@@ -6567,3 +6567,27 @@ stub 消除，另把自己写的 600 条事件窗口用例缩到 20 条。
 **偏差说明**：`frontends/qq.py` 未改——维护移出关键路径后图在 `process` 后迅速返回，`_stream_agent` 仍在图结束后发送回复，行为不变。历史已写入真实 `memory/qq_chat_log.jsonl` 的 `user-1`/`admin-1` 测试残留（2026-12-27）未擅自删除，留待确认。后台线程为 daemon，进程退出时未完成的维护可能中断（best-effort，符合原节点契约）。
 
 **待办更新**：完成 QQ 回复延迟修复；新增遗留项：确认后清理历史测试写入真实聊天日志/known_users 的 `user-1`/`admin-1` 残留。
+
+### 2026-12-30 · 修复 Android 17 本地网络权限缺失导致 App 同步超时
+
+**背景**：用户反馈 weiCheckApp「立即同步」失败；手机配置从旧局域网地址 `192.168.9.114:8000` 切到当前 PC 的 `192.168.9.108:8000` 后仍报 `failed to connect to /192.168.9.108 (port 8000) from /192.168.9.111 (port 43352) after 5000ms`，待上传显示 68433 条。服务端最后一次成功 `ingest` 停在 2026-11-08 00:24:17。PC 侧 `langtrack` 进程（PID 26336）确实监听 `0.0.0.0:8000`；本机与手机 shell 的 `curl http://192.168.9.108:8000/health` 都为 200；Npcap 抓包能看到手机 shell 的完整 TCP 握手与 HTTP 往返。但 App 点同步期间抓不到任何 `tcp port 8000` 包，服务端也无新增日志；改用 `run-as com.wei.checkapp`（App UID 10510）执行 curl 同一地址则 8s 超时。App 的 targetSdk=37、手机为 Android 17（SDK 37）/OPPO PHY120；`AndroidManifest.xml` 未声明 `ACCESS_LOCAL_NETWORK`，`cmd appops get com.wei.checkapp` 的 UID 模式 `ACCESS_LOCAL_NETWORK: ignore` → Android 17 Local Network Protection（targetSdk ≥37 访问 `192.168.x.x` 需 `ACCESS_LOCAL_NETWORK` 运行时权限）静默拦截，PC 防火墙无关。
+
+**已完成**（weiCheckApp）：
+
+- `app/src/main/AndroidManifest.xml`：声明 `android.permission.ACCESS_LOCAL_NETWORK`
+- 新增 `app/src/main/java/com/wei/checkapp/data/LocalNetworkPermission.kt`：`MIN_SDK=37`、`isRequired(sdkInt)`、`isGranted(sdkInt, permissionResult)` / `isGranted(context)`、`DENIED_MESSAGE`（中文可操作提示）
+- `SyncManager.syncNow()`：用 `LocalNetworkPermission.isGranted(context)` 做门禁；未授权时写 `lastError=LocalNetworkPermission.DENIED_MESSAGE` 并直接返回，不再发起注定 5s 超时的上传
+- `MainActivity`：`requestMissingPermissions()` 在 API 37+ 加入该权限；新增 `localNetworkPermissionLauncher` 与 `onSyncNowClick()`——点「立即同步」若未授权先弹系统 `RequestPermission` 框，结果返回后再 `syncNow()`
+- `version.properties` 14→15 构建 1.0.15；APK 已 `adb install -r` 覆盖安装（保留 68433 条待传与本地库），并同步 `data/client_version.json` 与 `data/apk/app-debug.apk`
+- 新增 `LocalNetworkPermissionTest`（API 36/37 边界、授权/拒绝、提示文案）
+
+**实测验证**：
+
+- `aapt dump badging`：versionName 1.0.15、versionCode 10015、targetSdk 37，uses-permission 含 `ACCESS_LOCAL_NETWORK`；`dumpsys package` 的 `ACCESS_LOCAL_NETWORK: granted=true`
+- 授权后 `run-as com.wei.checkapp curl http://192.168.9.108:8000/api/client/version` 返回 200；服务端日志 `2026-12-30 00:17:10` 起出现 `ingest completed`，截至 00:22:55 共 5 批 × 500 条 = 2500 条入库（`inserted=500`，`deduplicated=false`），`events` 170064→172564
+- 手机本地 `weitrack_pending.db`：`pending` 68433→66030，`sync_history` 新增 5 条 500 条成功记录（server_url=`http://192.168.9.108:8000`）；自动补传仍在继续
+- 单测：新增 `LocalNetworkPermissionTest` 4 passed；全量 82 例中仅既有 `AudioCollectorLifecycleTest` 的线程存活断言偶发失败（两次分别在 117/187 行，单独重跑该类 6/6 passed，与本次权限改动无关，属既有测试时序抖动）
+
+**偏差说明**：服务端/PC 侧无改动；架构图无需改（仅客户端权限前置条件，模块/依赖/数据流拓扑未变）。周期 ETL 仍以 `UNIQUE constraint failed: shadow_places_v2.device_id, shadow_places_v2.place_id` 失败，是独立遗留，不影响本次 ingest 落库。
+
+**待办更新**：关闭「Android 17 本地网络权限导致 App 同步超时」；新增遗留：修复 `AudioCollectorLifecycleTest` 偶发失败、单独处理周期 ETL 的 shadow_places_v2 唯一约束故障。
