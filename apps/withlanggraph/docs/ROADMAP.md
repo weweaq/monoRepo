@@ -6586,7 +6586,7 @@ stub 消除，另把自己写的 600 条事件窗口用例缩到 20 条。
 - `aapt dump badging`：versionName 1.0.15、versionCode 10015、targetSdk 37，uses-permission 含 `ACCESS_LOCAL_NETWORK`；`dumpsys package` 的 `ACCESS_LOCAL_NETWORK: granted=true`
 - 授权后 `run-as com.wei.checkapp curl http://192.168.9.108:8000/api/client/version` 返回 200；服务端日志 `2026-12-30 00:17:10` 起出现 `ingest completed`，截至 00:22:55 共 5 批 × 500 条 = 2500 条入库（`inserted=500`，`deduplicated=false`），`events` 170064→172564
 - 手机本地 `weitrack_pending.db`：`pending` 68433→66030，`sync_history` 新增 5 条 500 条成功记录（server_url=`http://192.168.9.108:8000`）；自动补传仍在继续
-- 单测：新增 `LocalNetworkPermissionTest` 4 passed；全量 82 例中仅既有 `AudioCollectorLifecycleTest` 的线程存活断言偶发失败（两次分别在 117/187 行，单独重跑该类 6/6 passed，与本次权限改动无关，属既有测试时序抖动）
+- 单测：新增 `LocalNetworkPermissionTest` 4 passed；全量 82 例最终重跑 **全部 passed**（BUILD SUCCESSFUL，30s）。期间既有 `AudioCollectorLifecycleTest` 的线程存活断言偶发失败两次（117/187 行，单独重跑该类 6/6 passed），属既有测试时序抖动，与本次权限改动无关，另登记遗留
 
 **偏差说明**：服务端/PC 侧无改动；架构图无需改（仅客户端权限前置条件，模块/依赖/数据流拓扑未变）。周期 ETL 仍以 `UNIQUE constraint failed: shadow_places_v2.device_id, shadow_places_v2.place_id` 失败，是独立遗留，不影响本次 ingest 落库。
 
