@@ -15,6 +15,7 @@ text are routed to the core agent (process node) for VLM analysis.
 from __future__ import annotations
 
 import re
+import threading
 import time
 import uuid
 from collections.abc import Sequence
@@ -45,6 +46,7 @@ from gacore.tools import build_tool_list
 DEFAULT_RECURSION_LIMIT: Final = 200
 
 _IMAGE_MARKER_RE: Final = re.compile(r"\[IMAGE:(.+?)\]")
+_TIME_MARKER_RE: Final = re.compile(r"^\s*\[本条消息真实时间[^\]]*\]\s*")
 _node_logger = get_logger("memory_maintain")
 # Per-invocation injection seam for the memory-maintenance node's Config: null uses
 # Config.default(), tests (and the checkpoint recovery path) set a tmp_path cfg so the
@@ -178,37 +180,42 @@ def cleanup_images(state: GAState) -> dict:
     return {"messages": cleaned, "pending_images": [], "rollover_context": None, "output_mode": None}
 
 
+def _maintenance_text(text: str) -> str:
+    """Strip frontend-injected markers before feeding memory maintenance.
+
+    The QQ frontend prefixes every user message with a ``[本条消息真实时间 ...]`` clock
+    anchor for the chat model; maintenance only cares about the user's own words. Keeping
+    the anchor would let its date tokens dominate the embedding similarity (a bare "哈喽"
+    used to match dated portrait lines) and pollute the judge's "新信号".
+    """
+    cleaned = _IMAGE_MARKER_RE.sub("", text)
+    cleaned = _TIME_MARKER_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
 def _last_user_text(messages) -> str:
     """Return the text of the most recent HumanMessage, or '' if none/empty."""
     if not messages:
         return ""
     for raw in reversed(messages):
         if isinstance(raw, HumanMessage) and isinstance(raw.content, str):
-            text = raw.content.strip()
+            text = _maintenance_text(raw.content)
             if text:
-                return _text_without_markers(text)
+                return text
     return ""
 
 
-def memory_maintain(state: GAState) -> dict:
-    """Event-driven long-term memory maintenance (阶段二): trigger → judge → apply → sync.
+# Background memory-maintenance dispatch: the graph node must return immediately so a
+# cold embedding import / model load / judge LLM call never delays reply delivery.
+# Workers are daemons (best-effort, must not block process shutdown) and serialized by a
+# lock so concurrent turns never write memory or the audit rollup at the same time.
+_MAINTENANCE_LOCK = threading.Lock()
+_MAINTENANCE_THREADS_LOCK = threading.Lock()
+_MAINTENANCE_THREADS: set[threading.Thread] = set()
 
-    Runs after the core agent answers a turn. The combined trigger (keyword gate OR
-    semantic recall) decides whether the latest user text warrants a long-term-memory
-    judgment; the LLM judge classes it MERGE / NEW / NOOP; a write is persisted and —
-    when the portrait actually changed — resynced into the pgvector store so later
-    messages can recall it semantically.
 
-    Best-effort by design — a maintenance failure (including a missing/offline vector
-    backend) must never fail or delay the user's turn: the whole node degrades to a
-    no-op and the daily-sediment path remains the source of truth.
-    """
-    last = _last_user_text(state.get("messages") or [])
-    # Group-chat / non-owner turns are marked "guest": they must never feed the owner's
-    # long-term memory. The node still returns {} so the graph edge stays unchanged.
-    if state.get("memory_scope") == "guest":
-        return {}
-    cfg = _memory_cfg.get() or Config.default()
+def _run_maintenance(cfg: Config, last: str) -> None:
+    """Run one trigger → judge → apply → audit pass (executed on the worker thread)."""
     _start = time.monotonic()
     try:
         trigger = CombinedTrigger(
@@ -216,7 +223,7 @@ def memory_maintain(state: GAState) -> dict:
             vector=VectorTrigger(),
         )
         if not trigger.probe(last).triggered:
-            return {}
+            return
         try:
             judge = build_llm_judge(cfg)
             res = maintain_once(cfg, last, judge, trigger=trigger)
@@ -228,6 +235,85 @@ def memory_maintain(state: GAState) -> dict:
         record_audit(cfg, res, trigger=trigger, ms=int((time.monotonic() - _start) * 1000))
     except Exception as exc:  # noqa: BLE001 — trigger/audit must never break a turn either
         _node_logger.error("memory_maintain gate failed", error_type=type(exc).__name__, error=str(exc))
+
+
+def _maintenance_worker(cfg: Config, last: str) -> None:
+    try:
+        with _MAINTENANCE_LOCK:
+            _run_maintenance(cfg, last)
+    except Exception as exc:  # noqa: BLE001 — worker must die quietly, never leak an exception
+        _node_logger.error("memory_maintain worker failed", error_type=type(exc).__name__, error=str(exc))
+    finally:
+        with _MAINTENANCE_THREADS_LOCK:
+            _MAINTENANCE_THREADS.discard(threading.current_thread())
+
+
+def wait_for_memory_maintenance(timeout: float | None = None) -> bool:
+    """Block until all dispatched background maintenance workers finish.
+
+    Returns True when every worker completed before ``timeout`` (``None`` waits forever).
+    Production never waits on this; tests use it to drain workers deterministically.
+    """
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while True:
+        with _MAINTENANCE_THREADS_LOCK:
+            pending = list(_MAINTENANCE_THREADS)
+        if not pending:
+            return True
+        for worker in pending:
+            if worker.ident is None:
+                time.sleep(0.005)
+                continue
+            if deadline is None:
+                worker.join()
+            else:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                worker.join(remaining)
+        with _MAINTENANCE_THREADS_LOCK:
+            if not _MAINTENANCE_THREADS:
+                return True
+        if deadline is not None and time.monotonic() >= deadline:
+            return False
+
+
+def memory_maintain(state: GAState, cfg: Config | None = None) -> dict:
+    """Event-driven long-term memory maintenance (阶段二): trigger → judge → apply → sync.
+
+    Runs after the core agent answers a turn. The combined trigger (keyword gate OR
+    semantic recall) decides whether the latest user text warrants a long-term-memory
+    judgment; the LLM judge classes it MERGE / NEW / NOOP; a write is persisted and —
+    when the portrait actually changed — resynced into the pgvector store so later
+    messages can recall it semantically.
+
+    Best-effort and off the critical path by design — trigger probe, judge call and audit
+    run on a background worker thread, so a slow cold embedding load never delays reply
+    delivery. The node returns ``{}`` immediately; failures degrade to a no-op and the
+    daily-sediment path remains the source of truth.
+    """
+    # Group-chat / non-owner turns are marked "guest": they must never feed the owner's
+    # long-term memory. The node still returns {} so the graph edge stays unchanged.
+    if state.get("memory_scope") == "guest":
+        return {}
+    last = _last_user_text(state.get("messages") or [])
+    if not last:
+        return {}
+    resolved_cfg = cfg or _memory_cfg.get() or Config.default()
+    worker = threading.Thread(
+        target=_maintenance_worker,
+        args=(resolved_cfg, last),
+        name="gacore-memory-maintain",
+        daemon=True,
+    )
+    with _MAINTENANCE_THREADS_LOCK:
+        _MAINTENANCE_THREADS.add(worker)
+    try:
+        worker.start()
+    except Exception as exc:  # noqa: BLE001 — dispatch failure must never break a turn
+        with _MAINTENANCE_THREADS_LOCK:
+            _MAINTENANCE_THREADS.discard(worker)
+        _node_logger.error("memory_maintain dispatch failed", error_type=type(exc).__name__, error=str(exc))
     return {}
 
 
@@ -318,7 +404,11 @@ def build_graph(
     workflow.add_node("classify_message", classify_message)
     workflow.add_node("wait_for_text", wait_for_text)
     workflow.add_node("process", core_agent)
-    workflow.add_node("memory_maintain", memory_maintain)
+
+    def _maintain_node(state: GAState) -> dict:
+        return memory_maintain(state, cfg=resolved_cfg)
+
+    workflow.add_node("memory_maintain", _maintain_node)
     workflow.add_node("cleanup_images", cleanup_images)
 
     workflow.add_edge(START, "classify_message")

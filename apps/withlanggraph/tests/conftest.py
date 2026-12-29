@@ -168,12 +168,66 @@ def _no_real_llm_calls(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 def _no_vector_recall(monkeypatch):
-    """测试封闭性：单测禁止加载 bge 向量模型。
+    """测试封闭性：单测禁止加载 bge 向量模型或访问真实 pgvector。
 
     ``build_system_prompt`` 会走 RAG 召回，首次调用要加载 bge-small-zh（约 16s/次，
     换机必挂）。召回内容与绝大多数用例的断言无关，这里统一置空；需要验证召回行为的
-    用例可自行 monkeypatch 覆盖本 fixture。
+    用例可自行 monkeypatch 覆盖本 fixture。memory_maintenance 的向量触发/同步同样
+    属于真实外部资源（模型 + PG），默认一并封死。
     """
+    import gacore.vector_store as vector_store
+
     # Patch the vector store (not the prompt block) so the call path stays intact for the
     # tests that assert collaboration, while the bge model is never loaded.
-    monkeypatch.setattr("gacore.vector_store.recall_context", lambda *a, **k: "")
+    monkeypatch.setattr(vector_store, "recall_context", lambda *a, **k: "")
+    monkeypatch.setattr(vector_store, "nearby", lambda *a, **k: [])
+    monkeypatch.setattr(vector_store, "nearby_episodic", lambda *a, **k: [])
+    monkeypatch.setattr(vector_store, "ensure_schema", lambda *a, **k: None)
+    monkeypatch.setattr(vector_store, "ensure_episodic_schema", lambda *a, **k: None)
+    monkeypatch.setattr(vector_store, "sync_portrait", lambda *a, **k: {"lines": 0, "stored": 0})
+    monkeypatch.setattr(vector_store, "sync_line", lambda *a, **k: {"stored": 0})
+    monkeypatch.setattr(vector_store, "sync_episodic_daily", lambda *a, **k: {"stored": 0})
+
+
+@pytest.fixture(autouse=True)
+def _isolated_memory_maintenance(monkeypatch):
+    """隔离后台记忆维护：禁止真实 judge LLM 调用，并在用例结束后等待后台线程收尾。"""
+    import gacore.graph as graph_mod
+    from gacore.memory_maintenance import VERDICT_NOOP, Verdict
+
+    monkeypatch.setattr(
+        graph_mod,
+        "build_llm_judge",
+        lambda _cfg: (lambda _portrait, _fact: Verdict(action=VERDICT_NOOP)),
+    )
+    yield
+    assert graph_mod.wait_for_memory_maintenance(timeout=10)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_qq_default_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """QQ handler 里大量 ``Config.default()`` 调用不得落到真实 memory/ 与 data/。
+
+    仅当测试模块已导入 qq（fake botpy shim 之后）才替换，避免无谓加载 botpy。
+    """
+    import sys
+
+    qq = sys.modules.get("gacore.frontends.qq")
+    if qq is None or not hasattr(qq, "Config"):
+        yield
+        return
+    from gacore.config import Config as _Config
+
+    cfg = _Config.for_tests(tmp_path / "qq-isolation")
+
+    class _StubConfig:
+        @classmethod
+        def default(cls):
+            return cfg
+
+        @classmethod
+        def for_tests(cls, path):
+            return _Config.for_tests(path)
+
+    monkeypatch.setattr(qq, "Config", _StubConfig)
+    yield

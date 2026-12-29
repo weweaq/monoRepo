@@ -7,7 +7,11 @@ is injected as a deterministic fake, and Config.for_tests keeps all writes in tm
 
 from __future__ import annotations
 
+import json
 import re
+import threading
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 from gacore.config import Config
@@ -22,8 +26,9 @@ from gacore.memory_maintenance import (
     maintain_once,
     should_evoke,
 )
-from gacore.graph import memory_cfg_context, memory_maintain
-from langchain_core.messages import HumanMessage
+from gacore.graph import memory_cfg_context, memory_maintain, wait_for_memory_maintenance
+from gacore.state import new_state
+from langchain_core.messages import AIMessage, HumanMessage
 
 
 # --------------------------------------------------------------------------- trigger
@@ -188,6 +193,7 @@ def test_graph_node_skips_and_writes_nothing_via_context(tmp_path: Path) -> None
     state = {"messages": [HumanMessage(content="今晚吃啥呀")]}
     with memory_cfg_context(cfg):
         out = memory_maintain(state)  # type: ignore[arg-type]
+    assert wait_for_memory_maintenance(timeout=5)
     assert out == {}
     assert not (cfg.memory_dir / "global_mem.txt").exists()
 
@@ -209,9 +215,165 @@ def test_graph_node_merges_via_context_judge_patch(tmp_path: Path, monkeypatch) 
     state = {"messages": [HumanMessage(content="婚期改成9月12号了")]}
     with memory_cfg_context(cfg):
         out = memory_maintain(state)  # type: ignore[arg-type]
+    assert wait_for_memory_maintenance(timeout=5)
     assert out == {}
     facts = (cfg.memory_dir / "global_mem.txt").read_text(encoding="utf-8")
     assert "2026-09-12" in facts
+
+
+def test_graph_node_returns_before_background_maintenance_finishes(tmp_path, monkeypatch) -> None:
+    """Given a slow maintenance pass, When the node runs, Then it returns immediately and finishes off-path."""
+    import gacore.graph as graph_mod
+
+    started = threading.Event()
+    release = threading.Event()
+    done = threading.Event()
+
+    def slow_run(_cfg, _last):
+        started.set()
+        release.wait(5)
+        done.set()
+
+    monkeypatch.setattr(graph_mod, "_run_maintenance", slow_run)
+    cfg = Config.for_tests(tmp_path)
+    state = {"messages": [HumanMessage(content="婚期改成9月12号了")]}
+    began = time.monotonic()
+    with memory_cfg_context(cfg):
+        out = memory_maintain(state)  # type: ignore[arg-type]
+    elapsed = time.monotonic() - began
+    try:
+        assert out == {}
+        assert elapsed < 0.5
+        assert started.wait(2)
+        assert not done.is_set()
+    finally:
+        release.set()
+        assert wait_for_memory_maintenance(timeout=5)
+    assert done.is_set()
+
+
+def test_graph_node_strips_injected_timestamp_marker(tmp_path, monkeypatch) -> None:
+    """Given the QQ timestamp prefix, When maintenance is dispatched, Then it receives clean user text."""
+    import gacore.graph as graph_mod
+
+    seen: list[str] = []
+
+    def capture(_cfg, last):
+        seen.append(last)
+
+    monkeypatch.setattr(graph_mod, "_run_maintenance", capture)
+    cfg = Config.for_tests(tmp_path)
+    stamped = "[本条消息真实时间 2026-12-28 23:23:16 星期一 (UTC+8)]\n哈喽"
+    state = {"messages": [HumanMessage(content=stamped)]}
+    with memory_cfg_context(cfg):
+        memory_maintain(state)  # type: ignore[arg-type]
+    assert wait_for_memory_maintenance(timeout=5)
+    assert seen == ["哈喽"]
+
+
+def test_graph_turn_is_not_blocked_by_slow_maintenance(tmp_path, monkeypatch, message_llm) -> None:
+    """Given a hanging maintenance worker, When the graph runs, Then the turn still finishes promptly."""
+    import gacore.graph as graph_mod
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def slow_run(_cfg, _last):
+        started.set()
+        release.wait(5)
+
+    monkeypatch.setattr(graph_mod, "_run_maintenance", slow_run)
+    cfg = Config.for_tests(tmp_path)
+    graph = graph_mod.build_graph(llm=message_llm([AIMessage(content="ok")]), cfg=cfg)
+    began = time.monotonic()
+    try:
+        graph.invoke(new_state("哈喽", cfg), {"configurable": {"thread_id": "slow-maint"}})
+        elapsed = time.monotonic() - began
+        assert elapsed < 1.0
+        assert started.wait(2)
+    finally:
+        release.set()
+        assert wait_for_memory_maintenance(timeout=5)
+
+
+def test_built_graph_pins_memory_cfg_to_its_own_config(tmp_path, monkeypatch, message_llm) -> None:
+    """Given build_graph(cfg=tmp), When the node dispatches, Then it uses that cfg, not Config.default()."""
+    import gacore.graph as graph_mod
+
+    seen: list[object] = []
+
+    def capture(cfg, _last):
+        seen.append(cfg)
+
+    monkeypatch.setattr(graph_mod, "_run_maintenance", capture)
+    cfg = Config.for_tests(tmp_path)
+    graph = graph_mod.build_graph(llm=message_llm([AIMessage(content="ok")]), cfg=cfg)
+    graph.invoke(new_state("哈喽", cfg), {"configurable": {"thread_id": "cfg-pin"}})
+    assert wait_for_memory_maintenance(timeout=5)
+    assert seen == [cfg]
+
+
+# --------------------------------------------------------------------------- audit state
+
+
+def test_record_audit_writes_by_action_state_without_typeerror(tmp_path: Path) -> None:
+    """Given two recorded verdicts, When the state rolls up, Then nested by_action counts update."""
+    from gacore.memory_audit import query_day, read_entries, record_audit
+
+    cfg = Config.for_tests(tmp_path)
+    noop = {"action": "NOOP", "triggered": True, "updated": False, "matched": [], "reason": "x", "paths": []}
+    merge = {
+        "action": "MERGE",
+        "triggered": True,
+        "updated": True,
+        "matched": [],
+        "reason": "y",
+        "paths": [str(cfg.memory_dir / "global_mem.txt")],
+    }
+    record_audit(cfg, noop, ms=12)
+    record_audit(cfg, merge, ms=34)
+
+    assert len(read_entries(cfg)) == 2
+    day = query_day(cfg)
+    assert day["probes"] == 2
+    assert day["triggers"] == 2
+    assert day["by_action"]["NOOP"] == 1
+    assert day["by_action"]["MERGE"] == 1
+    assert day["touched_files"] == [str(cfg.memory_dir / "global_mem.txt")]
+
+
+def test_record_audit_tolerates_corrupt_state_types(tmp_path: Path) -> None:
+    """Given a state file with wrong types, When recorded, Then the rollup self-heals instead of raising."""
+    from gacore.memory_audit import record_audit
+
+    cfg = Config.for_tests(tmp_path)
+    day = datetime.now(UTC).astimezone().date().isoformat()
+    state_path = cfg.logs_dir / day / "memory_maintenance_state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        json.dumps({"by_action": "oops", "probes": "bad", "touched_files": {"x": 1}}),
+        encoding="utf-8",
+    )
+    record_audit(cfg, {"action": "NOOP", "triggered": True, "updated": False, "paths": ["p"]}, ms=1)
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    assert state["by_action"]["NOOP"] == 1
+    assert state["probes"] == 1
+    assert state["triggers"] == 1
+    assert state["touched_files"] == ["p"]
+
+
+def test_record_audit_never_raises_on_unexpected_error(tmp_path: Path, monkeypatch) -> None:
+    """Given an unexpected internal failure, When recorded, Then it is swallowed (best-effort)."""
+    from gacore import memory_audit
+
+    cfg = Config.for_tests(tmp_path)
+
+    def boom(_path, _entry):
+        raise TypeError("unexpected")
+
+    monkeypatch.setattr(memory_audit, "_append_line", boom)
+    entry = memory_audit.record_audit(cfg, {"action": "NOOP", "triggered": True}, ms=1)
+    assert entry["action"] == "NOOP"
 
 
 # --------------------------------------------------------------------------- vector sync (两步式：全量 + 当次增量)

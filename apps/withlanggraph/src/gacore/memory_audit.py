@@ -55,7 +55,21 @@ def _append_line(path: Path, entry: dict) -> None:
 
 
 def _bump_counter(state: dict, key: str, by: int = 1) -> None:
-    state[key] = state.get(key, 0) + by
+    current = state.get(key, 0)
+    if not isinstance(current, int):
+        current = 0
+    state[key] = current + by
+
+
+def _bump_action(state: dict, action: str) -> None:
+    by_action = state.get("by_action")
+    if not isinstance(by_action, dict):
+        by_action = {}
+    current = by_action.get(action, 0)
+    if not isinstance(current, int):
+        current = 0
+    by_action[action] = current + 1
+    state["by_action"] = by_action
 
 
 def _action_key(res: dict) -> str:
@@ -109,13 +123,15 @@ def record_audit(
         _bump_counter(state, "probes")
         if res.get("triggered"):
             _bump_counter(state, "triggers")
-        _bump_counter(state, "by_action", _action_key(res))
+        _bump_action(state, _action_key(res))
         state["last_ts"] = entry["ts"]
         state["last_action"] = entry["action"]
-        state["touched_files"] = sorted(set(state.get("touched_files", []) + list(res.get("paths") or [])))
+        previous_touched = state.get("touched_files")
+        if not isinstance(previous_touched, list):
+            previous_touched = []
+        state["touched_files"] = sorted(set(previous_touched + list(res.get("paths") or [])))
         state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
-    except (OSError, ValueError):
-        # audit must stay invisible to the happy path — swallow anything here.
+    except Exception:  # noqa: BLE001 — audit is best-effort and must stay invisible to turns
         pass
     return entry
 
