@@ -10,8 +10,8 @@
 
 **先收口，再开新功能。**
 
-1. **验收并提交工作区里已改好的 dev-console 仪表盘改版**（当前唯一未提交的活，约 20–40 分钟）
-2. **把 `feat/deskpet-mvp` 合入 `main`**（代码已推送、门禁已绿，别一直吊在 feature 分支）
+1. **验收并提交工作区里已改好的 12-28 修复：QQ 回复被 memory_maintain 阻塞**（`apps/withlanggraph` 共 7 个文件；测试 2264 passed、ruff 绿，只差提交，约 10 分钟）
+2. **把 `feat/deskpet-mvp` 合入 `main`**（已领先 `origin/main` 64 个提交，代码已推送、门禁已绿，别一直吊在 feature 分支）
 3. **给 deskpet 的身份音乐填上歌，做一次真机听感验证**（代码已完成，本机配置还是空的）
 4. **用 1–2 小时复盘 Companion 的 10 天运行数据，再决定是否继续加功能**
 
@@ -33,9 +33,9 @@
 
 ## 2. P0 — 先收口（今天）
 
-### P0-1 · 验收并提交 dev-console 仪表盘改版
+### P0-1 · 验收并提交 dev-console 仪表盘改版（✅ 已收口：`7effa00` 代码 / `20844c7` 文档）
 
-**现状**：写本文时，工作区只有这两处未提交改动：
+**现状**：写本文时，工作区只有这两处未提交改动（2026-12-27 22:32 已分两笔提交，工作区已不含这两文件）：
 
 - [apps/dev-console/public/index.html](../apps/dev-console/public/index.html)
 - [apps/dev-console/docs/ROADMAP.md](../apps/dev-console/docs/ROADMAP.md)
@@ -44,9 +44,9 @@
 
 **下一步**：
 
-- [ ] 实际刷新 `http://127.0.0.1:8787/` 看一眼：9 张卡、状态徽标、搜索/筛选、批量按钮、日志/配置弹窗是否符合预期
-- [ ] 认可后按 R4/R5 分开提交：代码一笔、ROADMAP 一笔；检查是否只有这两个文件
-- [ ] 提交后再进入 P0-2
+- [x] 实际刷新 `http://127.0.0.1:8787/` 看一眼：9 张卡、状态徽标、搜索/筛选、批量按钮、日志/配置弹窗是否符合预期（2026-12-27 复测，见 dev-console 路书）
+- [x] 认可后按 R4/R5 分开提交：代码一笔（`7effa00`）、ROADMAP 一笔（`20844c7`）
+- [x] 提交后再进入 P0-2（未进入：分支仍未合入 `main`，见 §8）
 
 **完成标准**：真实页面验收通过；代码/文档都提交；工作区干净。
 
@@ -189,3 +189,20 @@
 - **P2 的 11-07 体检三条小尾巴已完成**：`test_face_observe.py` 补 3 条默认值断言、`test_presence_event_is_frozen` 补 `FrozenInstanceError` 断言、README/tech 补 presence hold 说明（`ced41eb` / `733bcaf`），已回写 [deskpet 路书](../apps/deskpet/docs/ROADMAP.md)。
 - **新增仓内 app `family-board`**（家庭共用看板：成员待办 + 冰箱食材保质期，stdlib only，端口 8130）：设计稿经独立 agent 从用户视角审视 8 条阻塞问题修订并复审 PASS，已落地 DB/HTTP/前端/测试/文档并接入 dev-console 受管服务（`apps/dev-console/services.json` 新增 `family-board` 条目）；详见 [family-board 路书](../apps/family-board/docs/ROADMAP.md)。仓内 app 增至 6 个；dev-console 受管服务 9 → 10 条，重启 dev-console 后仪表盘为 10 张卡（本次未重启用户运行中的 dev-console；`apps/dev-console/docs/ROADMAP.md` 含未提交 WIP，其本次变更记录暂缓补记）。
 - **未改动**：P0-1（dev-console 未提交 WIP 仍原样保留在工作区，未混入本次提交）、P0-2、P0-3、P1-A、P1-B、P1-D、P1-E 按原判断留给人工决策/执行。
+
+## 8. 2026-12-29 晚 · 工作区盘点与进度更新
+
+**分支**：`feat/deskpet-mvp` @ `20844c7`，与 `origin/feat/deskpet-mvp` 同点；`origin/main` 仍停在旧点，本分支领先 **64** 个提交（P0-2 未做）。`main` 本地比 `origin/main` ahead 2。
+
+**工作区未提交：7 个文件，全部属于 12-28 的「QQ 回复被 memory_maintain 同步阻塞（134 s）」修复**，无别的活：
+
+| 类别 | 文件 |
+|---|---|
+| 代码 | `apps/withlanggraph/src/gacore/graph.py`、`src/gacore/memory_audit.py` |
+| 测试 | `apps/withlanggraph/tests/conftest.py`、`tests/test_memory_maintenance.py` |
+| 文档 | `apps/withlanggraph/docs/ROADMAP.md`、`docs/langTrack-tech.md`、`docs/architecture-flow.mmd` |
+
+- 内容：`memory_maintain` 改为 daemon 线程后台派发（节点立即 `return {}`，不再卡回复发送）；`_maintenance_text` 剥离 `[本条消息真实时间 ...]` 首行；`memory_audit` `by_action` 嵌套计数 + 兜底 `except Exception`；conftest 全局 stub 向量库/judge、隔离 qq 配置、用例结束排空后台线程。
+- 2026-12-29 18:40 复验：`uv run pytest apps/withlanggraph/tests -q` → **2264 passed, 1 warning**（115.39 s）；`ruff check` 上述 4 个 py 文件 → All checks passed。
+- 待办：这 7 个文件只差一笔提交（建议按 R4/R5 拆代码 + 文档）；**遗留未做**：历史测试写进真实 `memory/qq_chat_log.jsonl` 与 `data/qq_known_users.json` 的 `user-1` / `admin-1` 残留（12-29 查仍在，`last_seen` 停在 2026-12-27T22:19），需确认后再清。
+- **未动**：P0-2、P0-3、P1-A、P1-B、P1-D、P1-E。
