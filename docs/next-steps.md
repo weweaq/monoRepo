@@ -204,5 +204,6 @@
 
 - 内容：`memory_maintain` 改为 daemon 线程后台派发（节点立即 `return {}`，不再卡回复发送）；`_maintenance_text` 剥离 `[本条消息真实时间 ...]` 首行；`memory_audit` `by_action` 嵌套计数 + 兜底 `except Exception`；conftest 全局 stub 向量库/judge、隔离 qq 配置、用例结束排空后台线程。
 - 2026-12-29 18:40 复验：`uv run pytest apps/withlanggraph/tests -q` → **2264 passed, 1 warning**（115.39 s）；`ruff check` 上述 4 个 py 文件 → All checks passed。
-- 待办：这 7 个文件只差一笔提交（建议按 R4/R5 拆代码 + 文档）；**遗留未做**：历史测试写进真实 `memory/qq_chat_log.jsonl` 与 `data/qq_known_users.json` 的 `user-1` / `admin-1` 残留（12-29 查仍在，`last_seen` 停在 2026-12-27T22:19），需确认后再清。
+- 待办：这 7 个文件只差一笔提交（建议按 R4/R5 拆代码 + 文档）——**18:45 已按 R4/R5 拆三笔提交**：`46d9d28` fix(代码+测试)、`d355228` docs(withlanggraph)、`14224a0` docs(repo)；工作区已干净。
+- **测试残留已清（18:47，用户确认后）**：`memory/qq_chat_log.jsonl` 删 `user-1`/`admin-1` 行 2320 条（余 542 条，全是本人的）；`data/qq_known_users.json`、`data/proactive_state.json`、`data/qq_user_threads.json` 删同名键。备份在 `%TEMP%\qq_cleanup_backup_20261229\`。
 - **未动**：P0-2、P0-3、P1-A、P1-B、P1-D、P1-E。
