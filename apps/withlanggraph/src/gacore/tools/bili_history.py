@@ -45,7 +45,11 @@ class BiliHistoryEntry(TypedDict):
     title: str
     author: str
     viewed_at: str  # ISO 8601 本地时间
-    video_duration_seconds: int | None  # 视频本身的总时长（秒），非用户观看时长，仅 include_duration=True 时有值
+    video_duration_seconds: int | None  # 视频本身总时长（秒）
+    progress_seconds: int | None  # 已观看秒数
+    progress_percent: float | None  # 已观看进度百分比
+    finished: bool  # 是否看完（>=90% 或剩余 <=30 秒）
+    meaningful: bool  # 是否有效观看（>=30 秒或 >=5%）
 
 
 class BiliHistoryResult(TypedDict):
@@ -95,6 +99,28 @@ def _load_json(stdout: str) -> dict | None:
         return None
 
 
+def _int_or_none(value: object) -> int | None:
+    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _float_or_none(value: object) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _progress_flags(progress: int | None, duration: int | None) -> tuple[float | None, bool, bool]:
+    if progress is None:
+        return None, False, False
+    pct = None
+    if duration and duration > 0:
+        pct = round(progress / duration * 100, 1)
+        finished = progress / duration >= 0.9 or duration - progress <= 30
+        meaningful = progress >= 30 or progress / duration >= 0.05
+    else:
+        finished = False
+        meaningful = progress >= 30
+    return pct, finished, meaningful
+
+
 def _fetch_one_duration(bili: str, bvid: str) -> int | None:
     """Fetch the video_duration_seconds for a single video via ``bili video --json``.
 
@@ -121,18 +147,20 @@ def bili_history(limit: int = 30, page: int = 1, include_duration: bool = False)
     """获取当前登录 Bilibili 账号的观看历史记录（最近看过的视频列表）。
 
     需要本机已通过 `bili login` 扫码登录过 Bilibili（登录态持久保存在本地）。
-    返回最近观看的视频条目：BV 号、标题、UP 主、观看时间（ISO 8601），
-    按观看时间倒序排列。当需要了解用户最近在 B 站看了什么、复盘观看行为时使用。
+    返回最近观看的视频条目：BV 号、标题、UP 主、观看时间、视频总时长、
+    已观看秒数/百分比，以及「是否看完 / 是否有效观看」标记，按观看时间倒序排列。
+    当需要了解用户最近在 B 站看了什么、复盘观看行为（区分点开就关 vs 真看完）时使用。
 
     Args:
         limit: 返回条数，1-100，默认 30。
         page: 页码，默认 1。
-        include_duration: 是否并发拉取每条视频的本身总时长（video_duration_seconds，秒），
-            非用户实际观看时长。开启后每条视频调用 ``bili video`` 补充时长，
-            用于判断长视频兴趣信号（视频本身 >20min 说明用户对该话题有兴趣）。
+        include_duration: 兼容旧参数。现在 history 接口已直接返回视频总时长，
+            默认无需额外调用；若同一条记录缺失总时长且该参数为 True，才回退调用
+            ``bili video`` 补充。
 
     Returns:
-        成功: {"entries": [{"bvid","title","author","viewed_at","video_duration_seconds"}...],
+        成功: {"entries": [{"bvid","title","author","viewed_at","video_duration_seconds",
+               "progress_seconds","progress_percent","finished","meaningful"}...],
                "total": n, "page": p, "account": "账号名", "uid": "uid"}
         失败: {"error": "错误标签", "message": "说明", "detail": 详细或 null}
     """
@@ -211,33 +239,53 @@ def bili_history(limit: int = 30, page: int = 1, include_duration: bool = False)
 
     d = data.get("data") or {}
     items = d.get("items") or []
-    entries = [
-        BiliHistoryEntry(
-            bvid=str(it.get("bvid") or it.get("id") or ""),
-            title=str(it.get("title") or ""),
-            author=str(it.get("author") or ""),
-            viewed_at=str(it.get("viewed_at") or ""),
+    entries: list[BiliHistoryEntry] = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        duration = _int_or_none(it.get("duration_seconds"))
+        progress = _int_or_none(it.get("progress_seconds"))
+        pct = _float_or_none(it.get("progress_percent"))
+        pct, finished, meaningful = _progress_flags(progress, duration)
+        if pct is None:
+            pct = _float_or_none(it.get("progress_percent"))
+        entries.append(
+            BiliHistoryEntry(
+                bvid=str(it.get("bvid") or it.get("id") or ""),
+                title=str(it.get("title") or ""),
+                author=str(it.get("author") or ""),
+                viewed_at=str(it.get("viewed_at") or ""),
+                video_duration_seconds=duration,
+                progress_seconds=progress,
+                progress_percent=pct,
+                finished=finished,
+                meaningful=meaningful,
+            )
         )
-        for it in items
-        if isinstance(it, dict)
-    ]
     total = int(d.get("count") or len(entries))
     got_page = int(d.get("page") or page)
 
-    # 并发拉取每条视频的时长
+    # 兼容旧行为：仅当记录缺少总时长且 include_duration=True 时才逐条回退调用 bili video
     if include_duration and entries:
-        bvids = [e["bvid"] for e in entries if e["bvid"]]
-        durations: dict[str, int | None] = {}
-        with ThreadPoolExecutor(max_workers=5) as pool:
-            futures = {pool.submit(_fetch_one_duration, bili, bv): bv for bv in bvids}
-            for future in as_completed(futures):
-                bv = futures[future]
-                try:
-                    durations[bv] = future.result()
-                except Exception:
-                    durations[bv] = None
-        for entry in entries:
-            entry["video_duration_seconds"] = durations.get(entry["bvid"])
+        missing = [e for e in entries if e["video_duration_seconds"] in (None, 0) and e["bvid"]]
+        if missing:
+            with ThreadPoolExecutor(max_workers=5) as pool:
+                futures = {pool.submit(_fetch_one_duration, bili, e["bvid"]): e for e in missing}
+                for future in as_completed(futures):
+                    entry = futures[future]
+                    try:
+                        dur = future.result()
+                    except Exception:
+                        dur = None
+                    if dur is not None:
+                        entry["video_duration_seconds"] = dur
+                        pct, finished, meaningful = _progress_flags(
+                            entry["progress_seconds"], dur
+                        )
+                        if pct is not None:
+                            entry["progress_percent"] = pct
+                        entry["finished"] = finished
+                        entry["meaningful"] = meaningful
 
     logger.info("bili_history success", total=total, page=got_page, account=account, uid=uid)
     return BiliHistoryResult(entries=entries, total=total, page=got_page, account=account, uid=uid)

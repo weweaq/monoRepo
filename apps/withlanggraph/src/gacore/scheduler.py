@@ -26,6 +26,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import threading
 import time
 import uuid
@@ -69,6 +70,8 @@ EXTRACT_POOL: Final = ThreadPoolExecutor(max_workers=1, thread_name_prefix="kg-e
 
 # Companion 两本日记 job（type="journal"）：内部有一次模型调用，同样不能占轮询循环。
 JOURNAL_POOL: Final = ThreadPoolExecutor(max_workers=1, thread_name_prefix="companion-journal")
+# 外部本地数据增量同步（type="sync"）：调用华为 connector 的 sync 脚本，独立单 worker。
+SYNC_POOL: Final = ThreadPoolExecutor(max_workers=1, thread_name_prefix="life-sync")
 # Life tick: the Companion's own heartbeat (design §16). Its own single worker keeps it
 # from queueing behind proactive generation; a tick is cheap by design (0 LLM when empty).
 LIFE_POOL: Final = ThreadPoolExecutor(max_workers=1, thread_name_prefix="companion-life")
@@ -274,6 +277,13 @@ def _log_extract_failure(fut: object) -> None:
         logger.exception("kg-extract job raised top-level exception", exc=exc)
 
 
+def _log_sync_failure(fut: object) -> None:
+    """Log a top-level exception from a life-sync worker (never dies silently)."""
+    exc = fut.exception() if hasattr(fut, "exception") else None
+    if exc is not None:
+        logger.exception("life-sync job raised top-level exception", exc=exc)
+
+
 def _log_journal_failure(fut: object) -> None:
     """Log a top-level exception from a companion-journal worker (L1: never swallow)."""
     exc = fut.exception() if hasattr(fut, "exception") else None  # type: ignore[attr-defined]
@@ -458,6 +468,61 @@ def run_extract_job(job: Job, cfg: Config, for_day: str | None = None) -> RunRes
         return None
 
 
+def run_sync_job(job: Job, cfg: Config) -> dict[str, object] | None:
+    """Run external local-data incremental sync (currently Huawei health connector)."""
+    python = cfg.huawei_python
+    connector_root = cfg.huawei_connector_root
+    db_path = cfg.huawei_db_path
+    if not python or not python.is_file() or not connector_root or not connector_root.is_dir() or not db_path:
+        logger.warning(
+            "life-sync skipped: Huawei connector runtime not configured",
+            python=str(python) if python else "",
+            connector_root=str(connector_root) if connector_root else "",
+        )
+        return None
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+    start = time.monotonic()
+    try:
+        proc = subprocess.run(
+            [
+                str(python),
+                "-m",
+                "scripts.sync_health",
+                "--db",
+                str(db_path),
+            ],
+            cwd=str(connector_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=300,
+            env=env,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            check=False,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        logger.error(
+            "life-sync failed",
+            job=job.name,
+            error_type=type(exc).__name__,
+            stack_trace=str(exc),
+        )
+        return None
+    ok = proc.returncode == 0
+    log_kwargs = {
+        "job": job.name,
+        "exit_code": proc.returncode,
+        "duration_seconds": round(time.monotonic() - start, 2),
+        "output": (proc.stdout or proc.stderr or "")[-1000:],
+    }
+    if ok:
+        logger.info("life-sync finished", **log_kwargs)
+    else:
+        logger.error("life-sync failed", **log_kwargs)
+    return {"exit_code": proc.returncode, "stdout": (proc.stdout or "")[-2000:]}
+
+
 def load_jobs(cfg: Config) -> list[Job]:
     """Load enabled jobs from config/schedule.json; return empty list when missing or invalid."""
     path = cfg.asset_dir.parent / _SCHEDULE_FILE
@@ -475,11 +540,11 @@ def load_jobs(cfg: Config) -> list[Job]:
             continue
         try:
             kind = item.get("type", "job")
-            if kind in ("proactive", "extract"):
+            if kind in ("proactive", "extract", "sync"):
                 # M2: proactive jobs are scene-driven, so a missing prompt is allowed and
                 # falls back to the scene-derived default inside build_proactive_prompt.
-                # extract jobs carry no LLM prompt at all (they run the deterministic
-                # extract CLI), so a missing prompt must not trip the KeyError skip below.
+                # extract/sync jobs carry no LLM prompt at all, so a missing prompt must
+                # not trip the KeyError skip below.
                 prompt = item.get("prompt", "")
             else:
                 # Non-proactive jobs keep the required-prompt contract: a malformed entry
@@ -1846,6 +1911,23 @@ def run_loop(
                     future.add_done_callback(_log_journal_failure)
                     logger.info(
                         "companion-journal job dispatched",
+                        job=job.name,
+                        schedule=job.schedule,
+                        now=now.isoformat(timespec="seconds"),
+                    )
+                    states[job.name] = JobState(
+                        last_run=now.isoformat(timespec="seconds"),
+                        run_count=state.run_count + 1,
+                    )
+                    save_state(resolved_cfg, states)
+                    jobs_run += 1
+                    continue
+                if job.type == "sync":
+                    # 外部本地数据增量同步：独立 worker，不阻塞轮询；立即落 last_run。
+                    future = SYNC_POOL.submit(run_sync_job, job, resolved_cfg)
+                    future.add_done_callback(_log_sync_failure)
+                    logger.info(
+                        "life-sync job dispatched",
                         job=job.name,
                         schedule=job.schedule,
                         now=now.isoformat(timespec="seconds"),

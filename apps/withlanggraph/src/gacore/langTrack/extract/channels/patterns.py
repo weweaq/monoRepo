@@ -27,7 +27,7 @@ from gacore.langTrack.extract.types import ChannelSpec, ExtractContext
 
 KEY: Final = "patterns"
 PROMPT: Final = "patterns@v1.md"
-SOURCES: Final[tuple[str, ...]] = ("_LONG_TERM", "_CHAT", "_GIT", "_FILES")
+SOURCES: Final[tuple[str, ...]] = ("_LONG_TERM", "_CHAT", "_GIT", "_FILES", "_SGCC", "_HEALTH")
 
 _CONFIDENCE_CEILING: Final = 0.7
 

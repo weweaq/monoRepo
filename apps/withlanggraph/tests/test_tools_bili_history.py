@@ -247,6 +247,54 @@ def test_history_ok_false_returns_error(monkeypatch) -> None:
     assert result["error"] == "bad_response"
 
 
+def test_progress_fields_and_flags_from_history(monkeypatch) -> None:
+    entry = _entries(1)[0]
+    entry.update(
+        {
+            "duration_seconds": 3600,
+            "progress_seconds": 1800,
+            "progress_percent": 50.0,
+        }
+    )
+
+    def fake_run(args: list[str]) -> subprocess.CompletedProcess[str]:
+        if "status" in args:
+            return _proc(_status_json())
+        if len(args) > 1 and args[0] == "video":
+            raise AssertionError("history 已带 duration，不应再调用 bili video")
+        return _proc(_history_json([entry]))
+
+    _patch(monkeypatch, run=fake_run)
+    result = bili_history.invoke({"limit": 5, "include_duration": True})
+    assert _is_success(result)
+    got = result["entries"][0]
+    assert got["video_duration_seconds"] == 3600
+    assert got["progress_seconds"] == 1800
+    assert got["progress_percent"] == 50.0
+    assert got["finished"] is False
+    assert got["meaningful"] is True
+
+
+def test_progress_finished_and_click_through(monkeypatch) -> None:
+    entries = [
+        {**_entries(1)[0], "duration_seconds": 600, "progress_seconds": 590},
+        {**_entries(1)[0], "bvid": "BV2", "duration_seconds": 3600, "progress_seconds": 7},
+    ]
+
+    def fake_run(args: list[str]) -> subprocess.CompletedProcess[str]:
+        if "status" in args:
+            return _proc(_status_json())
+        return _proc(_history_json(entries))
+
+    _patch(monkeypatch, run=fake_run)
+    result = bili_history.invoke({"limit": 5})
+    assert _is_success(result)
+    assert result["entries"][0]["finished"] is True
+    assert result["entries"][0]["meaningful"] is True
+    assert result["entries"][1]["finished"] is False
+    assert result["entries"][1]["meaningful"] is False
+
+
 def test_empty_items_returns_empty_success(monkeypatch) -> None:
     def fake_run(args: list[str]) -> subprocess.CompletedProcess[str]:
         if "status" in args:

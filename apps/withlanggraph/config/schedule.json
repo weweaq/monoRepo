@@ -14,6 +14,13 @@
       "prompt": ""
     },
     {
+      "name": "life-sync",
+      "schedule": "every 4h",
+      "type": "sync",
+      "enabled": true,
+      "prompt": ""
+    },
+    {
       "name": "companion-journal",
       "schedule": "00:10",
       "type": "journal",

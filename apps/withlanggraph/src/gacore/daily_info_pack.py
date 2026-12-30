@@ -44,6 +44,8 @@ from urllib.parse import urlparse
 
 from gacore.config import Config
 from gacore.jsonl_logger import get_logger
+from gacore.local_data import huawei as _huawei_data
+from gacore.local_data import sgcc as _sgcc_data
 from gacore.qa_store import all_rows as _qa_all_rows
 from gacore.qa_store import qa_brief
 
@@ -70,6 +72,8 @@ _MEMORY_CAP: int = 900    # 前日日报摘要（可选）
 _PHONE_PLACE_CAP: int = 800  # 手机·位置轨迹（见文件尾手机事实源区）
 _PHONE_USAGE_CAP: int = 600  # 手机·使用统计
 _PHONE_NOTIF_CAP: int = 800  # 手机·通知摘要
+_SGCC_CAP: int = 650         # 网上国网电费（只读本地 sgcc-power history.db）
+_HEALTH_CAP: int = 750       # 华为运动健康（只读本地 health.db）
 
 _LONG_TERM_LINES: int = 40  # 画像 compact 行数上限（对齐 _summarize_long_term 默认）
 _BILI_TOP: int = 20         # B站当日观看 top N
@@ -334,8 +338,40 @@ def _build_media(date: str, cfg: Config) -> tuple[str, str, str]:
         return title, f"- 该源失败：{exc}", ""
 
 
+def _fmt_hms(seconds: object) -> str:
+    try:
+        total = int(float(seconds))
+    except (TypeError, ValueError):
+        return "?"
+    h, rem = divmod(max(0, total), 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m:02d}:{s:02d}"
+
+
+def _bili_progress_tag(e: dict) -> str:
+    """渲染观看进度标记：区分看完 / 有效观看 / 点开即走。"""
+    progress = e.get("progress_seconds")
+    duration = e.get("video_duration_seconds")
+    if not isinstance(progress, (int, float)) or isinstance(progress, bool):
+        return ""
+    progress = int(progress)
+    duration_i = int(duration) if isinstance(duration, (int, float)) and not isinstance(duration, bool) else None
+    if duration_i and duration_i > 0:
+        pct = round(progress / duration_i * 100, 1)
+        finished = bool(e.get("finished")) or progress / duration_i >= 0.9 or duration_i - progress <= 30
+        meaningful = bool(e.get("meaningful")) or progress >= 30 or progress / duration_i >= 0.05
+        if finished:
+            return f"｜看完 {_fmt_hms(progress)}/{_fmt_hms(duration_i)}"
+        if meaningful:
+            return f"｜已看 {_fmt_hms(progress)}/{_fmt_hms(duration_i)}（{pct}%）"
+        return f"｜点开即走 已看 {_fmt_hms(progress)}"
+    if progress > 0:
+        return f"｜已看 {_fmt_hms(progress)}"
+    return ""
+
+
 def _build_bili(date: str, cfg: Config) -> tuple[str, str, str]:
-    """B站当日观看：pack=top20，detail=当日每一笔观看（include_duration=False，避免逐条拉时长 CLI 慢调用）。"""
+    """B站当日观看：pack=top20（带观看进度标记），detail=当日每一笔观看。"""
     title = "〔浏览·B站观看 top〕"
     try:
         fetch_n = effective_fetch_limit(cfg, "_BILI")
@@ -354,12 +390,47 @@ def _build_bili(date: str, cfg: Config) -> tuple[str, str, str]:
             t = str(e.get("title") or "(无标题)")
             author = str(e.get("author") or "")
             ts = str(e.get("viewed_at") or "")[5:16].replace("T", " ")
-            return f"- {ts} {t}｜UP:{author}"
+            return f"- {ts} {t}｜UP:{author}{_bili_progress_tag(e)}"
+
+        progress_vals = [
+            int(e["progress_seconds"])
+            for e in today_entries
+            if isinstance(e.get("progress_seconds"), (int, float))
+            and not isinstance(e.get("progress_seconds"), bool)
+        ]
+        summary = ""
+        if progress_vals:
+            meaningful = sum(
+                1
+                for e in today_entries
+                if bool(e.get("meaningful"))
+                or (isinstance(e.get("progress_seconds"), (int, float)) and float(e["progress_seconds"]) >= 30)
+            )
+            finished = sum(
+                1
+                for e in today_entries
+                if bool(e.get("finished"))
+                or (
+                    isinstance(e.get("progress_seconds"), (int, float))
+                    and isinstance(e.get("video_duration_seconds"), (int, float))
+                    and e["video_duration_seconds"] > 0
+                    and (
+                        e["progress_seconds"] / e["video_duration_seconds"] >= 0.9
+                        or e["video_duration_seconds"] - e["progress_seconds"] <= 30
+                    )
+                )
+            )
+            summary = (
+                f"观看概览：共 {len(today_entries)} 条，有效观看 {meaningful} 条，"
+                f"看完 {finished} 条，累计已看 {round(sum(progress_vals) / 60, 1)} 分钟"
+            )
 
         detail_body = "\n".join(_line(e) for e in today_entries)
         if len(entries) >= fetch_n:
             detail_body += f"\n（工具单次拉取上限 {fetch_n} 条，当日更早观看可能未覆盖）"
         lines = [_line(e) for e in today_entries[:_BILI_TOP]]
+        if summary:
+            lines.insert(0, summary)
         body = "\n".join(lines)
         if len(today_entries) > _BILI_TOP:
             body += f"\n（当日共 {len(today_entries)} 条，仅列前 {min(_BILI_TOP, len(today_entries))}）"
@@ -1293,6 +1364,309 @@ def _assemble_pack(blocks: list[tuple[str, str]], budget: int) -> str:
 
 
 # --------------------------------------------------------------------------- #
+# _SGCC / _HEALTH：外部本地只读适配（电费 / 运动健康）                          #
+# --------------------------------------------------------------------------- #
+_SGCC_FN = _sgcc_data.fetch_day_facts
+_SGCC_HISTORY_FN = _sgcc_data.fetch_history
+_HEALTH_FN = _huawei_data.fetch_day_facts
+_HEALTH_RECENT_FN = _huawei_data.fetch_recent
+
+
+def _days_before_day(date: str, days: int) -> str:
+    return (_dt.date.fromisoformat(date[:10]) - _dt.timedelta(days=days)).isoformat()
+
+
+def _local_hm(iso_value: object) -> str:
+    text = str(iso_value or "")
+    if not text:
+        return "?"
+    try:
+        dt = _dt.datetime.fromisoformat(text)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(_CN_TZ)
+        return dt.strftime("%H:%M")
+    except (ValueError, TypeError):
+        return text[11:16] if len(text) >= 16 else text
+
+
+def _local_ymd(iso_value: object) -> str:
+    text = str(iso_value or "")
+    if not text:
+        return ""
+    try:
+        dt = _dt.datetime.fromisoformat(text)
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(_CN_TZ)
+        return dt.strftime("%Y-%m-%d")
+    except (ValueError, TypeError):
+        return text[:10]
+
+
+def _num(value: object, digits: int = 1) -> str:
+    try:
+        if value is None or isinstance(value, bool):
+            return "?"
+        text = f"{float(value):.{digits}f}"
+        return text.rstrip("0").rstrip(".") if "." in text else text
+    except (TypeError, ValueError):
+        return "?"
+
+
+def _fmt_duration_min(seconds: object) -> str:
+    try:
+        minutes = float(seconds) / 60.0
+        return f"{minutes:.1f}".rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        return "?"
+
+
+def _fmt_sec_hms(seconds: object) -> str:
+    try:
+        total = int(float(seconds))
+    except (TypeError, ValueError):
+        return "?"
+    h, rem = divmod(max(0, total), 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def _build_sgcc(date: str, cfg: Config) -> tuple[str, str, str]:
+    """网上国网电费：只读 sgcc-power 本地 history.db，不触网、不重复拉历史。"""
+    title = "〔生活·用电〕"
+    try:
+        facts = _SGCC_FN(date, cfg)
+        hist = _SGCC_HISTORY_FN(date, cfg, days=30)
+    except Exception as exc:  # noqa: BLE001 - 最后防线：源失败不中断整包
+        logger.warning("daily_info_pack: sgcc failed", error_type=type(exc).__name__, error=str(exc))
+        return title, f"- 该源失败/不可用：{exc}", ""
+
+    daily = facts.get("daily") or []
+    if not daily:
+        return title, "- 当日无电费数据", ""
+
+    lines: list[str] = []
+    for d in daily:
+        label = f"尾号{d.get('cons_no_tail')}" if d.get("cons_no_tail") else str(d.get("account_name") or "主户")
+        day_note = d["date"]
+        if d.get("fallback"):
+            day_note += "；今日未更新，展示最近有效日"
+        line = (
+            f"- 户号{label}（{day_note}）：{_num(d['total'], 2)} kWh"
+            f"（谷{_num(d['valley'], 2)}/平{_num(d['flat'], 2)}/峰{_num(d['peak'], 2)}/尖{_num(d['tip'], 2)}）"
+        )
+        if d.get("delta") is not None:
+            delta = float(d["delta"])
+            pct = d.get("delta_pct")
+            pct_text = f"（{pct:+.1f}%）" if isinstance(pct, (int, float)) else ""
+            line += f"，较前日 {delta:+g} kWh{pct_text}"
+        lines.append(line)
+        lines.append(f"  本月累计：{_num(d.get('month_to_date'), 2)} kWh")
+
+    monthly = facts.get("monthly") or []
+    if monthly:
+        b = monthly[0]
+        lines.append(
+            f"- 最近账单：{b['ym']} · {_num(b['fee'], 2)} 元 / {_num(b['pq'], 2)} kWh"
+            f"（均价 {_num(b['avg_price'], 3)} 元/kWh）"
+        )
+    balance = facts.get("balance") or []
+    if balance:
+        b = balance[0]
+        lines.append(
+            f"- 账户状态（截至 {b['recorded_date']}）：可用余额 {_num(b['balance'], 2)} 元"
+            f" · 待缴 {_num(b['payable'], 2)} 元 · 已结清 {_num(b['settled_amt'], 2)} 元"
+        )
+    recent_payments = [
+        p for p in (facts.get("payments") or []) if str(p.get("pay_date") or "") >= _days_before_day(date, 7)
+    ]
+    for p in recent_payments[:3]:
+        lines.append(
+            f"- 近期缴费（{p.get('pay_date')}）：{_num(p.get('amount'), 2)} 元"
+            f" · {p.get('type_name') or p.get('mode') or '缴费'}"
+        )
+
+    detail_lines: list[str] = []
+    for row in hist.get("rows") or []:
+        label = f"尾号{row.get('cons_no_tail')}" if row.get("cons_no_tail") else row.get("household_key")
+        detail_lines.append(
+            f"- {row.get('date')} {label}：总 {_num(row.get('total'), 2)} kWh"
+            f"（谷{_num(row.get('valley'), 2)}/平{_num(row.get('flat'), 2)}"
+            f"/峰{_num(row.get('peak'), 2)}/尖{_num(row.get('tip'), 2)}）"
+        )
+    for b in monthly:
+        detail_lines.append(
+            f"- 账单 {b['ym']}：{_num(b['fee'], 2)} 元 · {_num(b['pq'], 2)} kWh · 均价 {_num(b['avg_price'], 3)}"
+        )
+    for p in facts.get("payments") or []:
+        detail_lines.append(
+            f"- 缴费 {p.get('pay_date')}：{_num(p.get('amount'), 2)} 元 · {p.get('type_name') or p.get('mode') or ''}"
+        )
+    for b in balance:
+        detail_lines.append(
+            f"- 余额快照 {b.get('recorded_date')} {str(b.get('recorded_at') or '')[11:16]}："
+            f"余额 {_num(b.get('balance'), 2)} · 待缴 {_num(b.get('payable'), 2)}"
+            f" · 已结清 {_num(b.get('settled_amt'), 2)} · 本月用电 {_num(b.get('month_pq'), 2)}"
+        )
+    return title, "\n".join(lines), "\n".join(detail_lines)
+
+
+def _activity_summary_line(a: dict[str, Any]) -> str:
+    parts = [f"运动类型#{a.get('activity_type')}" if a.get("activity_type") is not None else "运动"]
+    if a.get("start_time"):
+        parts.append(_local_hm(a.get("start_time")))
+    if a.get("duration_seconds") is not None:
+        parts.append(f"{_fmt_duration_min(a['duration_seconds'])} 分钟")
+    if a.get("distance_m"):
+        parts.append(f"{float(a['distance_m']) / 1000:.2f} km")
+    hr = a.get("avg_heart_rate")
+    if hr is not None:
+        seg = f"均心率 {_num(hr, 0)}"
+        if a.get("max_heart_rate") is not None:
+            seg += f"/最大 {_num(a['max_heart_rate'], 0)}"
+        parts.append(seg)
+    if a.get("calories"):
+        parts.append(f"{_num(a['calories'], 0)} kcal")
+    if a.get("vo2_max") is not None:
+        parts.append(f"VO2max {_num(a['vo2_max'], 1)}")
+    if a.get("recovery_time_h") is not None:
+        parts.append(f"恢复建议 {_num(a['recovery_time_h'], 0)}")
+    if a.get("training_load") is not None:
+        parts.append(f"训练负荷 {_num(a['training_load'], 1)}")
+    return " · ".join(parts)
+
+
+def _health_metric_line(label: str, item: dict[str, Any] | None) -> str | None:
+    if not item or item.get("avg") is None:
+        return None
+    stale = item.get("stale_days")
+    day = item.get("day", "")
+    suffix = f"（{day}" + (f"，滞后 {stale} 天" if isinstance(stale, int) and stale > 0 else "") + "）"
+    text = f"{label} {_num(item.get('avg'), 1)}"
+    if item.get("min") is not None and item.get("max") is not None:
+        text += f"（范围 {_num(item['min'], 1)}~{_num(item['max'], 1)}）"
+    return text + suffix
+
+
+def _build_health(date: str, cfg: Config) -> tuple[str, str, str]:
+    """华为运动健康：只读本地 health.db（由 connector 每 4 小时增量同步）。"""
+    title = "〔生活·运动健康〕"
+    try:
+        facts = _HEALTH_FN(date, cfg)
+        recent = _HEALTH_RECENT_FN(date, cfg, days=30)
+    except Exception as exc:  # noqa: BLE001 - 最后防线：源失败不中断整包
+        logger.warning("daily_info_pack: health failed", error_type=type(exc).__name__, error=str(exc))
+        return title, f"- 该源失败/不可用：{exc}", ""
+
+    acts_today = facts.get("activities_today") or []
+    sleep = facts.get("sleep")
+    metrics = facts.get("metrics") or {}
+    week = facts.get("week") or {}
+    week_summary = week.get("summary") or {}
+    perf = facts.get("performance")
+    pbs = facts.get("personal_bests") or []
+    have_anything = bool(
+        acts_today or sleep or metrics or week_summary.get("count") or perf or pbs
+    )
+    if not have_anything:
+        return title, "- 当日无运动健康数据（同步可能尚未运行）", ""
+
+    lines: list[str] = []
+    if acts_today:
+        lines.append(f"- 今日运动（{len(acts_today)} 次）：")
+        for a in acts_today[:3]:
+            lines.append(f"  - {_activity_summary_line(a)}")
+    else:
+        lines.append("- 今日无运动记录")
+
+    if sleep:
+        note = "" if sleep.get("night_of") == date else f"（最近记录：{sleep.get('night_of')}）"
+        seg: list[str] = []
+        if sleep.get("total_min") is not None:
+            h, m = divmod(int(sleep["total_min"]), 60)
+            seg.append(f"总睡眠 {h}h{m:02d}m")
+        if sleep.get("sleep_score") is not None:
+            seg.append(f"得分 {sleep['sleep_score']}")
+        if sleep.get("deep_min") is not None:
+            seg.append(f"深睡 {sleep['deep_min']}分")
+        if sleep.get("dream_min") is not None:
+            seg.append(f"REM {sleep['dream_min']}分")
+        if sleep.get("fall_asleep_time") or sleep.get("wakeup_time"):
+            seg.append(
+                f"入睡 {_local_hm(sleep.get('fall_asleep_time'))} / 醒来 {_local_hm(sleep.get('wakeup_time'))}"
+            )
+        if seg:
+            lines.append("- 睡眠" + note + "：" + " · ".join(seg))
+
+    metric_parts: list[str] = []
+    for key, label in (("resting_hr", "静息心率"), ("hrv", "HRV")):
+        text = _health_metric_line(label, metrics.get(key))
+        if text:
+            metric_parts.append(text)
+    if metric_parts:
+        lines.append("- 恢复指标：" + " · ".join(metric_parts))
+
+    if week_summary.get("count"):
+        prev = week.get("previous_summary") or {}
+        lines.append(
+            f"- 近7天（{week.get('start')}~{week.get('end')}）：{week_summary.get('count')} 次 · "
+            f"{float(week_summary.get('distance_m') or 0) / 1000:.2f} km · "
+            f"{_fmt_duration_min(week_summary.get('duration_seconds'))} 分钟 · "
+            f"{_num(week_summary.get('calories'), 0)} kcal；"
+            f"前7天 {prev.get('count', 0)} 次 · {float(prev.get('distance_m') or 0) / 1000:.2f} km"
+        )
+
+    if perf and (perf.get("running_ability") is not None or perf.get("condition") is not None):
+        parts = []
+        if perf.get("running_ability") is not None:
+            parts.append(f"跑力 {_num(perf['running_ability'], 1)}")
+        if perf.get("condition") is not None:
+            parts.append(f"状态 {float(perf['condition']):+.1f}")
+        if perf.get("fatigue") is not None:
+            parts.append(f"疲劳 {_num(perf['fatigue'], 1)}")
+        predicted = perf.get("predicted_times") or {}
+        for key, label in (("marathon", "预测全马"), ("halfMarathon", "预测半马")):
+            if isinstance(predicted.get(key), (int, float)):
+                parts.append(f"{label} {_fmt_sec_hms(predicted[key])}")
+        if parts:
+            lines.append(f"- 运动能力（{perf.get('day')}）：" + " · ".join(parts))
+
+    pbs_today = [p for p in pbs if _local_ymd(p.get("start_time")) == date]
+    if pbs_today:
+        lines.append(
+            "- 今日刷新 PB："
+            + "、".join(f"{p['name']}={_num(p.get('value'), 1)}" for p in pbs_today[:6])
+        )
+
+    detail_lines: list[str] = []
+    for a in recent.get("activities") or []:
+        detail_lines.append(
+            f"- 运动 {a.get('day')} {_local_hm(a.get('start_time'))}：{_activity_summary_line(a)}"
+        )
+    for s in recent.get("sleep") or []:
+        detail_lines.append(
+            f"- 睡眠 {s.get('night_of')}：总 {s.get('total_min')} 分钟 · 得分 {s.get('sleep_score')}"
+            f" · 深睡 {s.get('deep_min')} / REM {s.get('dream_min')} / 清醒 {s.get('awake_min')}"
+        )
+    for m in recent.get("metrics") or []:
+        detail_lines.append(
+            f"- 指标 {m.get('day')} {m.get('metric')}：avg={_num(m.get('avg'), 2)}"
+            f" max={_num(m.get('max'), 2)} min={_num(m.get('min'), 2)} count={m.get('count')}"
+        )
+    if perf:
+        detail_lines.append(
+            f"- 运动能力 {perf.get('day')}：跑力 {perf.get('running_ability')} 状态 {perf.get('condition')}"
+            f" 健康 {perf.get('fitness')} 疲劳 {perf.get('fatigue')} 排名 {perf.get('ranking')}"
+            f" 预测 {perf.get('predicted_times')}"
+        )
+    for p in pbs:
+        detail_lines.append(
+            f"- PB {p.get('activity_type')} {p.get('name')}={p.get('value')}"
+            f" 达成于 {p.get('start_time')}~{p.get('end_time')}"
+        )
+    return title, "\n".join(lines), "\n".join(detail_lines)
+
+
+# --------------------------------------------------------------------------- #
 # SourceSpec 注册表（C1）：声明收拢一处，新增源 = 加一条                       #
 # --------------------------------------------------------------------------- #
 @dataclass(frozen=True)
@@ -1311,6 +1685,9 @@ SOURCES: Final[tuple[SourceSpec, ...]] = (
     SourceSpec("_LONG_TERM", _LONG_TERM_CAP, 10, _build_long_term_picture),
     SourceSpec("_PHONE_PLACE", _PHONE_PLACE_CAP, 15, _build_phone_place),
     SourceSpec("_CHAT", _CHAT_CAP, 20, _build_chat),
+    # 外部本地持久化数据（只读适配）：电费 / 运动健康
+    SourceSpec("_SGCC", _SGCC_CAP, 25, _build_sgcc),
+    SourceSpec("_HEALTH", _HEALTH_CAP, 35, _build_health),
     SourceSpec("_BILI", _BILI_CAP, 40, _build_bili),
     SourceSpec("_PHONE_USAGE", _PHONE_USAGE_CAP, 45, _build_phone_usage),
     SourceSpec("_EDGE", _EDGE_CAP, 50, _build_edge),

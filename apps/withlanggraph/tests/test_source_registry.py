@@ -133,6 +133,10 @@ def _inject_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cfg: Config
     elif key == "_QA":
         # QA 源打桩到取数入口（qa_brief 读文件吞异常不抛）
         monkeypatch.setattr(dip, "_QA_FN", _raise)
+    elif key == "_SGCC":
+        monkeypatch.setattr(dip, "_SGCC_FN", _raise)
+    elif key == "_HEALTH":
+        monkeypatch.setattr(dip, "_HEALTH_FN", _raise)
     else:
         pytest.fail(f"新增源 {key} 未在 test_source_registry 登记失败注入方式——"
                     "请补齐后确认其失败输出遵循 '- 该源失败：' sentinel 约定")

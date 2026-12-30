@@ -49,6 +49,8 @@ ALLOWED_TOOLS: Final = frozenset(
         "search_daily",
         "last_seen",
         "bili_history",
+        "electricity_summary",
+        "health_summary",
         "browser_history",
         "web_scan",
         "web_execute_js",
@@ -64,7 +66,8 @@ _SYSTEM_PROMPT: Final = """根据输入（一条承诺或一条有证据的反�
 
 硬规则：
 1. 只能使用只读工具：get_time / read_daily / search_daily / last_seen /
-   bili_history / browser_history / web_scan / web_execute_js / ncm_me。
+   bili_history / electricity_summary / health_summary / browser_history /
+   web_scan / web_execute_js / ncm_me。
 2. 不得扩大 allowed_tools；不得创建外发、写文件、付费、账号或不可逆动作。
 3. 截止时间必须能在 7 天内。
 4. 没有合适目标时返回 {"goal": null}。

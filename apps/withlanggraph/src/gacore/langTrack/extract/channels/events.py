@@ -1,7 +1,7 @@
 """events 通道：把当日素材抽成"事件 + 参与实体"的节点与边。
 
 素材路由（§3.2）：_CHAT/_MEDIA/_BILI/_PHONE_NOTIF/_PHONE_PLACE/_EDGE/_FILES/_GIT/_LONG_TERM
-——事件散布在所有素材里，故取全部源。
+/_SGCC/_HEALTH ——事件散布在所有素材里，故取全部源。
 
 落库不变量（§9）：
 - 无悬空边：边的 from/to 若不在 payload.nodes 里，按 node_id 前缀补占位节点；
@@ -34,6 +34,8 @@ SOURCES: Final[tuple[str, ...]] = (
     "_FILES",
     "_GIT",
     "_LONG_TERM",
+    "_SGCC",
+    "_HEALTH",
 )
 
 _EDGE_LEVELS: Final = ("L1", "L2", "L3")

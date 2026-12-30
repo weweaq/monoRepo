@@ -116,11 +116,21 @@ class Config:
     rollover: RolloverConfig = RolloverConfig()
     # Companion V1 fact source; None means "root/data/companion.db" (see store.from_config).
     companion_db_path: Path | None = None
+    # 只读适配的外部本地库（电费 / 运动），以及华为同步脚本执行入口。
+    sgcc_db_path: Path | None = None
+    huawei_db_path: Path | None = None
+    huawei_connector_root: Path | None = None
+    huawei_python: Path | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Config:
         """Build a Config from an environment mapping; os.environ when env is None."""
         source = os.environ if env is None else env
+        # 默认把外部工具的数据目录指向 D:\AAAmyPrj\github\<tool>（与 withlanggraph 同属 github 下拉目录）
+        github_root = _PROJECT_ROOT.parents[3]
+        huawei_root = _resolve_path(
+            _PROJECT_ROOT, source, "HUAWEI_CONNECTOR_ROOT", github_root / "huawei-training-camp-mcp-connector"
+        )
         return cls(
             root=_PROJECT_ROOT,
             asset_dir=_resolve_path(_PROJECT_ROOT, source, "GACORE_ASSET_DIR", Path("config") / "assets"),
@@ -130,6 +140,16 @@ class Config:
             extra_git_repos=_resolve_repo_list(_PROJECT_ROOT, source),
             companion_db_path=_resolve_path(
                 _PROJECT_ROOT, source, "COMPANION_DB_PATH", Path("data") / "companion.db"
+            ),
+            sgcc_db_path=_resolve_path(
+                _PROJECT_ROOT, source, "SGCC_DB_PATH", github_root / "sgcc-power" / "data" / "history.db"
+            ),
+            huawei_db_path=_resolve_path(
+                _PROJECT_ROOT, source, "HUAWEI_HEALTH_DB", huawei_root / "data" / "health.db"
+            ),
+            huawei_connector_root=huawei_root,
+            huawei_python=_resolve_path(
+                _PROJECT_ROOT, source, "HUAWEI_PYTHON", huawei_root / ".venv" / "Scripts" / "python.exe"
             ),
             max_turns=_parse_max_turns(source.get("DEFAULT_MAX_TURNS", str(_DEFAULT_MAX_TURNS))),
             rollover=RolloverConfig(
@@ -156,6 +176,10 @@ class Config:
             temp_dir=tmp_path / "temp",
             rollover=RolloverConfig(),
             companion_db_path=tmp_path / "data" / "companion.db",
+            sgcc_db_path=tmp_path / "data" / "sgcc_history.db",
+            huawei_db_path=tmp_path / "data" / "health.db",
+            huawei_connector_root=tmp_path / "huawei_connector",
+            huawei_python=tmp_path / "huawei_connector" / ".venv" / "Scripts" / "python.exe",
         )
 
 

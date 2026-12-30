@@ -22,6 +22,7 @@ from .deepseek_balance import deepseek_balance
 from .email_tools import send_email
 from .file_tools import file_patch, file_read, file_write
 from .get_time import get_time
+from .huawei_health import health_summary
 from .memory_tools import start_long_term_update, update_working_checkpoint
 from .ncm_tools import (
     ncm_login,
@@ -34,6 +35,7 @@ from .ncm_tools import (
 )
 from .ocr_tools import ocr_image, ocr_screen
 from .qq_tools import qq_push
+from .sgcc_power import electricity_summary
 from .web_tools import web_execute_js, web_scan
 from .langTrack_tools import langTrack_stats
 from .news_mcp import news_hot_list, news_list_sources, news_search
@@ -50,6 +52,8 @@ TOOL_NAMES: tuple[str, ...] = (
     "web_execute_js",
     "browser_history",
     "bili_history",
+    "electricity_summary",
+    "health_summary",
     "ncm_me",
     "ncm_login",
     "ncm_search_song",
@@ -85,6 +89,8 @@ _TOOLS: tuple[BaseTool, ...] = (
     web_execute_js,
     browser_history,
     bili_history,
+    electricity_summary,
+    health_summary,
     ncm_me,
     ncm_login,
     ncm_search_song,
