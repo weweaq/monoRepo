@@ -121,6 +121,18 @@
       "match": ["family_board", "--port 8130"],
       "notes": "家庭共用看板（成员待办 + 冰箱食材保质期，stdlib only）：绑定 0.0.0.0:8130 供同局域网手机/电脑访问；SQLite 在 apps/family-board/data/family_board.db，日志在 apps/family-board/logs/<runstamp>/app.jsonl（stdout 同步输出供仪表盘查看）；无鉴权，仅限家庭内网",
       "frontend": "http://127.0.0.1:8130/"
+    },
+    {
+      "id": "sgcc-power",
+      "name": "国家电网电费仪表盘 (sgcc-power)",
+      "ports": [8099],
+      "cwd": "D:\\AAAmyPrj\\github\\sgcc-power",
+      "env": {},
+      "interpreter": "D:\\AAAmyPrj\\github\\sgcc-power\\sgcc-power.exe",
+      "args": [],
+      "match": ["sgcc-power.exe"],
+      "notes": "自托管网上国网电费/用电量仪表盘（Go 单二进制）：打开 http://127.0.0.1:8099 短信登录；数据在项目 data/ 目录（config.enc + history.db）",
+      "frontend": "http://127.0.0.1:8099/"
     }
   ]
 }
