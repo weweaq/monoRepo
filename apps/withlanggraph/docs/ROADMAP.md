@@ -6632,3 +6632,28 @@ stub 消除，另把自己写的 600 条事件窗口用例缩到 20 条。
 `http_error`。不改架构拓扑，只新增一个只读工具。
 
 **待办更新**：完成「gacore 可查 DeepSeek 余额」；无新增遗留。
+
+## 2026-12-30 · 接入电费/运动本地数据源与 B 站观看时长
+
+**背景**：`withlanggraph` 的日报信息流需要纳入网上国网电费与华为运动健康数据，并利用 B 站观看进度区分“点开即走”和“真正看完”。要求外部数据各自本地持久化、增量同步不重复拉历史；B 站历史不落库。
+
+**已完成**：
+- 电费只读适配：新增 `gacore/local_data/sgcc.py`，以 SQLite `mode=ro` 读取 `sgcc-power/data/history.db`（持久化/增量去重由 sgcc-power 自身 30 分钟刷新与主键 upsert 保证），提供日用电/峰谷平尖/月账单/余额/缴费及 `as_of` 日期围栏。
+- 运动本地持久化：华为 connector 新增 `src/huawei_health_mcp/store.py`（`hw_activities`/`hw_sleep`/`hw_daily_metrics`/`hw_performance`/`hw_personal_bests`/`sync_state`，主键 upsert，只存摘要不存高频详情）、`sync.py`（首次回溯 800 天分窗、之后 `watermark-2天` 增量、单资源失败隔离、睡眠按 30 天分窗）和 `scripts/sync_health.py` CLI。
+- withlanggraph 接入：
+  - 新增 `gacore/local_data/huawei.py` 只读适配 `connector/data/health.db`。
+  - `daily_info_pack` 新增 `_SGCC`（优先级 25，cap 650）与 `_HEALTH`（优先级 35，cap 750）信息源；`_SGCC`/`_HEALTH` detail 纳入 KG `events`、`patterns` 通道。
+  - `scheduler` 新增 `type="sync"` 与 `life-sync` job（`every 4h`）调用华为增量同步脚本；`config/schedule.json` 与 `.env.example` 增加对应配置。
+  - 新增聊天/伴随只读工具 `electricity_summary`、`health_summary` 并注册到工具表与 companion 白名单。
+  - `bili_history` 透出 `progress_seconds/progress_percent/finished/meaningful`，不再逐条调用 `bili video` 补总时长；`_build_bili` 输出观看概览与「看完/已看 X/Y/点开即走」标记。
+- 文档：更新根 `docs/tools-usage-guide.md` 集成说明、本路书、`docs/langTrack-tech.md` 与 `docs/architecture-flow.mmd`。
+
+**实测验证**：
+- 华为首次真实同步：活动 75 条、睡眠 645 条、静息心率 664 天、PB 5 项；HRV API 当前返回空数据（正常处理，无报错）；第二次增量同步主键 upsert 无重复行。
+- withlanggraph 全量测试：`2292 passed`（含新增 `test_local_data_adapters.py` 与 B 站进度字段测试）；华为 connector 全量测试：`322 passed, 12 skipped`（含 `test_sync_store.py`）。
+- 已通过 dev-console 重启 `gacore`（pid 31840）与 `langtrack`（pid 34832）；心跳与 `/health` 正常，`gacore` 日志确认注册 `life-sync`（`type=sync`, `every 4h`, next_run=`2026-12-31T03:02:18+08:00`），QQ bot ready；`sgcc-power` `/healthz` 200。
+- 真实数据冒烟：`_build_sgcc`/`_build_health`/`_build_bili` 与 `electricity_summary`/`health_summary` 工具均正常返回。
+
+**偏差说明**：电费不复制到 `langTrack.db`，直接只读 `sgcc-power/data/history.db`；运动数据落 `connector/data/health.db`（均为可配置路径）；华为 HRV 因上游当前无数据暂为空；运动详情（高频采样点）按要求不默认持久化。
+
+**待办更新**：完成电费/运动本地增量接入、B 站观看时长利用与生活数据源 KG 接入；无新增遗留。

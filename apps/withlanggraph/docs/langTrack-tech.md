@@ -3674,3 +3674,34 @@ sequenceDiagram
 ```
 
 **验证**：`tests/test_tools_deepseek_balance.py` 23 例（假 HTTP，无真实网络）；加载项目 `.env` 后真实调用返回 `CNY total_balance=15.56`、`is_available=True`、`checked_at=2026-12-30T20:33:31+08:00`；ruff 全绿。
+
+## 外部本地数据只读适配（2026-12-30）
+
+**数据归属**：三个外部工具各自负责本地持久化，`withlanggraph` 只读消费，不复制到 `langTrack.db`。
+
+| 数据 | 持久化库 | 更新方式 | withlanggraph 适配 |
+|---|---|---|---|
+| 电费 | `sgcc-power/data/history.db`（`SGCC_DB_PATH` 可覆盖） | sgcc-power 每 30 分钟刷新近 7 天；首次最多补 730 天；`daily_usage`/`monthly_bills` 主键 upsert | `gacore/local_data/sgcc.py` 以 `file:///...?mode=ro` 只读打开，提供 `fetch_day_facts(date,cfg)` / `fetch_history(date,cfg,days)`，全部带 `as_of` 日期围栏 |
+| 运动健康 | `huawei-training-camp-mcp-connector/data/health.db`（`HUAWEI_HEALTH_DB` 可覆盖） | connector `scripts.sync_health` 增量同步；`withlanggraph` scheduler `life-sync`（`type=sync`，`every 4h`）触发 | `gacore/local_data/huawei.py` 只读查询 `hw_activities`/`hw_sleep`/`hw_daily_metrics`/`hw_performance`/`hw_personal_bests` |
+| B 站观看 | 不落库 | 每次实时调用 `bili history --json` | `tools/bili_history.py` 透出 `progress_seconds/progress_percent/finished/meaningful`，不再逐条 `bili video` |
+
+**华为增量 schema（connector）**：
+- `hw_activities(activity_id PK, day, start_time, end_time, activity_type, duration_seconds, distance_m, calories, avg/max/min HR, avg_pace, best_pace, vo2_max, recovery_time_h, training_load, ...)`
+- `hw_sleep(record_id PK, night_of, total_min, sleep_score, deep_min, dream_min, awake_min, ...)`
+- `hw_daily_metrics(day, metric PK, avg, max, min, count)`；`metric` 为 `resting_hr`/`hrv`
+- `hw_performance(day PK, running_ability, condition, fitness, fatigue, ranking, predicted_times_json)`
+- `hw_personal_bests(activity_type, name PK, value, start_time, end_time)`
+- `sync_state(resource PK, watermark, last_success_at, last_error, updated_at)`
+- 增量规则：首次回溯 800 天，之后 `watermark - 2 天` 重叠窗口；活动窗超过 100 条二分拆分；睡眠按 30 天分窗；每资源独立 try/except；只持久化摘要，不存高频采样详情。
+
+**withlanggraph 信息流接线**：
+- `daily_info_pack.SOURCES` 新增 `_SGCC`(priority 25, cap 650) 与 `_HEALTH`(priority 35, cap 750)，读取本地库不触网；缺库返回 `- 该源失败/不可用` 不中断整包。
+- `_SGCC` pack：最新可用日用电（峰谷平尖/环比）、本月累计、最近账单、余额/待缴/已结清、近 7 天缴费；detail：近 30 天逐日、月账单、缴费、余额快照。
+- `_HEALTH` pack：今日运动摘要、最近睡眠、静息心率/HRV（标注滞后）、近 7 天 vs 前 7 天运动量、运动能力、当日刷新 PB；detail：近 30 天运动/睡眠/指标、能力评估与全部 PB。
+- `_BILI` pack：当日总览（有效观看/看完/累计已看分钟）+ 每条进度标记。
+- KG 素材路由：`_SGCC`、`_HEALTH` 已加入 `events` 与 `patterns` 通道 `SOURCES`。
+- 聊天/伴随工具：`electricity_summary(days,date)`、`health_summary(days,date)` 只读本地库；已注册 `tools/__init__.py` 与 `companion/goal.py` 工具白名单。
+
+**配置**：`Config.from_env` 新增 `sgcc_db_path`（`SGCC_DB_PATH`）、`huawei_db_path`（`HUAWEI_HEALTH_DB`）、`huawei_connector_root`（`HUAWEI_CONNECTOR_ROOT`）、`huawei_python`（`HUAWEI_PYTHON`）；默认指向 `D:\AAAmyPrj\github\` 下兄弟目录。
+
+**验证**：`tests/test_local_data_adapters.py` 覆盖只读适配/`as_of`/构建器 fail-open；`test_tools_bili_history.py` 新增进度标记用例；connector `tests/test_sync_store.py` 覆盖幂等增量与失败隔离。withlanggraph 全量 `2292 passed`，connector `322 passed, 12 skipped`；重启 `gacore` 后日志确认 `life-sync` 注册、下次 `2026-12-31T03:02:18+08:00` 执行。

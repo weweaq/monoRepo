@@ -334,3 +334,23 @@ flowchart TD
     WATCH -. "说完 intent.finish（asked 即 done）" .-> INTENT
     class WATCH state
     class INTENT state
+
+    %% 外部本地数据只读适配（电费/运动健康/B站观看时长）——2026-12-30
+    subgraph LOCALDATA["⑦ 外部本地数据只读适配（2026-12-30）"]
+        direction LR
+        SGCCDB[("sgcc-power/data/history.db<br/>30min 增量刷新 · 主键 upsert")]
+        HWDB[("connector/data/health.db<br/>800d 首回填 · watermark-2d 增量<br/>摘要 upsert · 不存高频采样详情")]
+        LSYNC["scheduler type=sync · life-sync every 4h<br/>subprocess: connector scripts.sync_health"]
+        SGLOCAL["gacore/local_data/sgcc.py 只读适配<br/>fetch_day_facts / fetch_history<br/>as_of 日期围栏"]
+        HWLOCAL["gacore/local_data/huawei.py 只读适配<br/>fetch_day_facts / fetch_recent"]
+        BILISIG["tools/bili_history.py 观看进度<br/>progress_seconds/progress_percent<br/>finished/meaningful（不落库）"]
+        SGLOCAL -. "_SGCC(25) pack/detail" .-> SIP
+        HWLOCAL -. "_HEALTH(35) pack/detail" .-> SIP
+        BILISIG -. "_BILI(40) 观看概览/进度标记" .-> SIP
+        SGLOCAL -. "_SGCC detail → events/patterns" .-> KG
+        HWLOCAL -. "_HEALTH detail → events/patterns" .-> KG
+        SGCCDB -. "read-only mode=ro" .-> SGLOCAL
+        HWDB -. "read-only mode=ro" .-> HWLOCAL
+        LSYNC -. "增量同步写入" .-> HWDB
+    end
+    SC -. "every 4h · life-sync → SYNC_POOL" .-> LSYNC
