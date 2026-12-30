@@ -6623,6 +6623,9 @@ stub 消除，另把自己写的 600 条事件窗口用例缩到 20 条。
   `checked_at=2026-12-30T20:33:31+08:00`（读取时点值，会随消费变化）。
 - `uv run --no-sync ruff check apps packages tests` → exit 0 / All checks passed；
   `uv run --no-sync pytest -q --durations=10` → **2455 passed, 4 skipped**（206.10s）。
+- 已通过 dev-console `POST /api/restart {"service":"gacore"}` 重启（20:42:57，启动器
+  pid=37648 / 真解释器 pid=26504）；日志 `QQ bot ready: 韩立`（20:43:54），心跳已更新；
+  新进程导入后 `TOOL_NAMES` 共 32 个且含 `deepseek_balance`。
 
 **偏差说明**：复用既有 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL`，未新增配置键；
 余额接口按官方 `/user/balance` 口径，若 `DEEPSEEK_BASE_URL` 指向没有该端点的代理会返回
