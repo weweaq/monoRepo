@@ -18,6 +18,7 @@ from .bili_history import bili_history
 from .browser_history import browser_history
 from .code_run import code_run
 from .daily_notes import edit_daily, read_daily, search_daily
+from .deepseek_balance import deepseek_balance
 from .email_tools import send_email
 from .file_tools import file_patch, file_read, file_write
 from .get_time import get_time
@@ -71,6 +72,7 @@ TOOL_NAMES: tuple[str, ...] = (
     "news_hot_list",
     "news_search",
     "news_list_sources",
+    "deepseek_balance",
 )
 
 _TOOLS: tuple[BaseTool, ...] = (
@@ -105,6 +107,7 @@ _TOOLS: tuple[BaseTool, ...] = (
     news_hot_list,
     news_search,
     news_list_sources,
+    deepseek_balance,
 )
 
 
