@@ -3637,3 +3637,40 @@ sequenceDiagram
 - 活跃时段路并入 sleep_late（daily_stats 无小时分布）；L3 全局 2 次/周未做硬计数（topic 冷却 + 异常驱动近似）。
 - composer 的 LLM 温度为 get_llm 固定 0，随机性靠变化面采样与素材逐日变化。
 - composed 裸回答归属：出题仅发生在日报无开放问题时，推送时该题即唯一待答（裸答守卫 决策 41 直接覆盖）。
+
+## 9.44 DeepSeek 余额查询工具（gacore/tools/deepseek_balance.py，2026-12-30）
+
+**目标**：给 gacore（QQ bot）一个只读工具，用户问「DeepSeek 余额多少 / 还剩多少钱」时由模型实时查询官方账户余额。
+
+| 项 | 内容 |
+|---|---|
+| 工具 | `deepseek_balance()`（无参数，`@tool`，只读） |
+| 环境 | `DEEPSEEK_API_KEY`（必需）、`DEEPSEEK_BASE_URL`（默认 `https://api.deepseek.com`；末尾 `/v1` 会去掉） |
+| 请求 | `GET {base}/user/balance`，`Authorization: Bearer <key>`、`Accept: application/json`，10s 超时，不跟随重定向 |
+| 成功返回 | `{is_available, balances: [{currency, total_balance, granted_balance, topped_up_balance}], checked_at}`，`checked_at` 为东八区 ISO 时间 |
+| 失败返回 | `{error, message[, status_code]}`：`missing_api_key` / `http_error` / `request_failed` / `invalid_response` |
+| 接线 | `gacore/tools/__init__.py` 的 import + `TOOL_NAMES` + `_TOOLS`（工具 31→32）；`build_tool_list()` 交给 `create_agent`，QQ 前端所有轮次（含 fast）自动可见 |
+
+**边界**：
+
+- 只读 GET；不返回或记录 API Key，失败消息也不带 Key。
+- 余额口径完全照官方 `/user/balance` 响应；工具不汇总跨币种、不缓存；网络失败返回 error dict，不抛异常。
+- `DEEPSEEK_BASE_URL` 若指向没有 `/user/balance` 的兼容代理，会得到 `http_error` / `invalid_response`，不是余额。
+- 复用既有 `.env` 的 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL`，未新增配置键；没有新增表或状态。
+
+```mermaid
+sequenceDiagram
+    participant U as QQ 用户
+    participant G as gacore agent
+    participant T as deepseek_balance
+    participant D as api.deepseek.com
+    U->>G: DeepSeek 余额还有多少？
+    G->>T: deepseek_balance()
+    T->>T: 读 DEEPSEEK_API_KEY / DEEPSEEK_BASE_URL
+    T->>D: GET /user/balance (Bearer ...)
+    D-->>T: is_available + balance_infos[]
+    T-->>G: is_available + balances[] + checked_at
+    G-->>U: 余额数字
+```
+
+**验证**：`tests/test_tools_deepseek_balance.py` 23 例（假 HTTP，无真实网络）；加载项目 `.env` 后真实调用返回 `CNY total_balance=15.56`、`is_available=True`、`checked_at=2026-12-30T20:33:31+08:00`；ruff 全绿。

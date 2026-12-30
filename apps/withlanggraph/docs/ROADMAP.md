@@ -82,6 +82,7 @@ langTrack 数据链路服务端：`/ingest` 接收 + ETL 加工 + 报告 + dashb
       额度）均为限时或易变，日报链路必须保留「一键切回 zhipu/付费 provider」的兜底
       能力。现有 env 驱动的 `LLM_PROVIDER` 已具备雏形；待补：失败自动回落 zhipu +
       显式开关，并在日报/抽取失败时告警，避免静默降级。
+- [x] gacore DeepSeek 余额查询工具 `deepseek_balance`（2026-12-30，见下方执行记录）
 
 ---
 
@@ -6591,3 +6592,40 @@ stub 消除，另把自己写的 600 条事件窗口用例缩到 20 条。
 **偏差说明**：服务端/PC 侧无改动；架构图无需改（仅客户端权限前置条件，模块/依赖/数据流拓扑未变）。周期 ETL 仍以 `UNIQUE constraint failed: shadow_places_v2.device_id, shadow_places_v2.place_id` 失败，是独立遗留，不影响本次 ingest 落库。
 
 **待办更新**：关闭「Android 17 本地网络权限导致 App 同步超时」；新增遗留：修复 `AudioCollectorLifecycleTest` 偶发失败、单独处理周期 ETL 的 shadow_places_v2 唯一约束故障。
+
+### 2026-12-30 · gacore 新增 DeepSeek 余额查询工具
+
+**背景**：用户希望 QQ 机器人 gacore 能自己回答「DeepSeek 余额还有多少」。此前只有
+会话层手工查询，机器人没有可调用的余额工具。
+
+**已完成**：
+
+- `src/gacore/tools/deepseek_balance.py`（新增）：`@tool deepseek_balance()`，无入参、
+  只读；读取环境变量（`.env` 由进程加载）中的 `DEEPSEEK_API_KEY` 与
+  `DEEPSEEK_BASE_URL`（默认 `https://api.deepseek.com`，末尾 `/v1` 会去掉），
+  `GET {base}/user/balance`，10s 超时，不跟随重定向。成功返回
+  `is_available`、`balances[{currency,total_balance,granted_balance,topped_up_balance}]`、
+  `checked_at`（东八区 ISO 时间）。缺 Key / HTTP 错误 / 网络失败 / 坏 JSON / 坏字段统一
+  返回 `error` dict（`missing_api_key` / `http_error` / `request_failed` /
+  `invalid_response`），不向图里抛异常，不返回或记录 Key。
+- `src/gacore/tools/__init__.py`：import + `TOOL_NAMES` + `_TOOLS` 三处注册，工具总数
+  31→32；`build_graph` 的 `create_agent` 全工具绑定，QQ 前端所有轮次（含 fast）自动获得。
+- `tests/test_tools_deepseek_balance.py`（新增 23 例）：`/v1` 归一、成功解析与请求头/超时/
+  重定向、HTTP 401、网络失败、坏 JSON、坏字段、多币种、无 Key、读环境凭据、注册与空参数
+  schema。全部用假 HTTP 客户端，不碰真实网络。
+
+**实测验证**：
+
+- `uv run --no-sync pytest apps/withlanggraph/tests/test_tools_deepseek_balance.py -q` →
+  **23 passed**；该文件 ruff 全绿。
+- 加载项目 `.env` 后真实调用 `deepseek_balance.invoke({})` 返回
+  `is_available=True`、`CNY total_balance=15.56`、`granted_balance=0.00`、
+  `checked_at=2026-12-30T20:33:31+08:00`（读取时点值，会随消费变化）。
+- `uv run --no-sync ruff check apps packages tests` → exit 0 / All checks passed；
+  `uv run --no-sync pytest -q --durations=10` → **2455 passed, 4 skipped**（206.10s）。
+
+**偏差说明**：复用既有 `DEEPSEEK_API_KEY` / `DEEPSEEK_BASE_URL`，未新增配置键；
+余额接口按官方 `/user/balance` 口径，若 `DEEPSEEK_BASE_URL` 指向没有该端点的代理会返回
+`http_error`。不改架构拓扑，只新增一个只读工具。
+
+**待办更新**：完成「gacore 可查 DeepSeek 余额」；无新增遗留。

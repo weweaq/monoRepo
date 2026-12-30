@@ -33,7 +33,7 @@ flowchart TD
             subgraph PR["③ process = create_agent 子图<br/>(gacore_core)·核心智能"]
                 direction LR
                 MD["model 节点<br/>调用 LLM"]
-                TN[("tool 节点<br/>31 个工具轮询")]
+                TN[("tool 节点<br/>32 个工具轮询")]
                 MD <-->|"reAct 循环<br/>until END/tool 结束"| TN
             end
 
@@ -69,6 +69,7 @@ flowchart TD
         T6["langTrack_stats<br/>读 ETL 事实"]
         T7["news_hot_list/news_search/news_list_sources<br/>MCP 桥接 aigroup-news-mcp<br/>(npx stdio 常驻会话+stdout 脏行过滤<br/>崩溃降级为可读错误文本)"]
         T8["last_seen<br/>gacore/tools/audit_tools.py<br/>查主题最近出现(记忆三源+v1快照·决策23)<br/>日报时间量级断言查表契约落点(P2)"]
+        T9["deepseek_balance<br/>gacore/tools/deepseek_balance.py<br/>GET /user/balance (Bearer DEEPSEEK_API_KEY)<br/>只读: is_available + balances[] + checked_at"]
     end
 
     subgraph LANG["⑤ langTrack 数据子系统"]
@@ -247,7 +248,7 @@ flowchart TD
     class ST state
     class MDW side
     class TR,JD,AP,AU,TRN mem
-    class T1,T2,T3,T4,T5,T6,T8 tools
+    class T1,T2,T3,T4,T5,T6,T8,T9 tools
     class IG,RW,ET,OU,EX,OC,KV,AUD,QAS,WK lang
     class LG,RD,OPS out
     class FB bnd
