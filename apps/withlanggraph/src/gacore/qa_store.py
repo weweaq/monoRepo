@@ -31,10 +31,12 @@ _SOURCE_MUTE_AFTER_IGNORES: int = 2
 _SOURCE_MUTE_DAYS: int = 14
 _SIMILAR_JACCARD: float = 0.6  # 同期 token(2-gram) 重合阈值
 _BARE_ANSWER_MAX_CHARS: int = 30
-_ANCHOR_RE = re.compile(r"^\s*-\s*\[想问你-(\d+)\]\s*(.*)$")
+# 输入法常把半角连字符替换成 en/em dash（– — − －），锚点匹配一并认
+_DASH = r"[-\u2013\u2014\u2212\uff0d]"
+_ANCHOR_RE = re.compile(r"^\s*-\s*\[想问你" + _DASH + r"(\d+)\]\s*(.*)$")
 # 显式回答：必须带方括号（裸 `Q3 财报什么时候发？` 这类正常消息不得被吞成答案）
-_BRACKET_RE = re.compile(r"^\s*\[\s*(想问你-|[Qq])\s*(\d+)\s*\]\s*(.*)$")
-_BARE_ANCHOR_RE = re.compile(r"^\s*想问你-\s*(\d+)\s*(.*)$")
+_BRACKET_RE = re.compile(r"^\s*\[\s*(想问你" + _DASH + r"|[Qq])\s*(\d+)\s*\]\s*(.*)$")
+_BARE_ANCHOR_RE = re.compile(r"^\s*想问你" + _DASH + r"\s*(\d+)\s*(.*)$")
 _ANSWER_WORD_RE = re.compile(r"[0-9A-Za-z\u4e00-\u9fff]")
 # 像问句的内容不是答案：裸答只在"唯一待答"时兜底，不能把「Q3 财报什么时候发？」记成回答
 _LOOKS_LIKE_QUESTION_RE = re.compile(r"[?？]\s*$|吗\s*$|什么|怎么|为什么|为啥|哪|谁|多少|是不是|有没有")

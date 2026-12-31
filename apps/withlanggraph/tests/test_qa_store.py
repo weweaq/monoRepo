@@ -583,3 +583,19 @@ def test_unanswer_rolls_back_status_and_pending_candidate(tmp_path):
     assert cands.strip() == ""
     assert unanswer(cfg, key) is False
 
+def test_anchor_accepts_dash_variants(tmp_path):
+    """输入法常把连字符打成 en dash「–」：锚点匹配要认（2026-12-31 实盘 QQ 消息）。"""
+    cfg = Config.for_tests(tmp_path)
+    _seed_day(cfg, "2026-10-25", ["- [想问你-1] 你是在读还是上班？（依据：10-25）"])
+    key = open_questions(cfg)[0]["question_key"]
+    mark_pushed(cfg, [key])
+    assert try_answer(cfg, "想问你–1 那个视频要收费，所以没往后看") is not None
+    row = all_rows(cfg)[0]
+    assert row["status"] == "answered"
+    assert row["answer"] == "那个视频要收费，所以没往后看"
+
+    cfg2 = Config.for_tests(tmp_path / "b")
+    _seed_day(cfg2, "2026-10-25", ["- [想问你-2] 工学椅还买吗？（依据：长期画像）"])
+    mark_pushed(cfg2, [open_questions(cfg2)[0]["question_key"]])
+    assert try_answer(cfg2, "[想问你—2] 是的") is not None
+    assert all_rows(cfg2)[0]["answer"] == "是的"
