@@ -83,6 +83,8 @@ langTrack 数据链路服务端：`/ingest` 接收 + ETL 加工 + 报告 + dashb
       能力。现有 env 驱动的 `LLM_PROVIDER` 已具备雏形；待补：失败自动回落 zhipu +
       显式开关，并在日报/抽取失败时告警，避免静默降级。
 - [x] gacore DeepSeek 余额查询工具 `deepseek_balance`（2026-12-30，见下方执行记录）
+- [x] 上下文 token 成本治理阶段一/二：轮内 prompt 冻结、工具输出预算、12 轮上限、thread 隔离、静态/动态 prompt 拆分、token 水位确定性压缩（2026-12-31，见下方执行记录）
+- [x] Arize Phoenix 本地 LLM 可观测性接入：`observability.py`、可选 extra、dev-console 服务与文档（2026-12-31，见下方执行记录）
 
 ---
 
@@ -6657,3 +6659,22 @@ stub 消除，另把自己写的 600 条事件窗口用例缩到 20 条。
 **偏差说明**：电费不复制到 `langTrack.db`，直接只读 `sgcc-power/data/history.db`；运动数据落 `connector/data/health.db`（均为可配置路径）；华为 HRV 因上游当前无数据暂为空；运动详情（高频采样点）按要求不默认持久化。
 
 **待办更新**：完成电费/运动本地增量接入、B 站观看时长利用与生活数据源 KG 接入；无新增遗留。
+
+## 2026-12-31 · 上下文 token 成本治理（阶段一/二）与 Phoenix 可观测性接入
+
+**背景**：12-31 DeepSeek 单日费用异常（约 ¥12.09、输入约 670 万 tokens），峰值请求 11:24:55 带 183 条消息 / 190k 字符 / 106,701 input tokens，且 cache_read 仅 11.75%。根因是长历史 + 大工具输出反复发送、每轮固定 6 轮滑窗破坏前缀缓存、群聊/私聊 thread 共用与单轮 40 次循环上限。同期接入 Arize Phoenix 以本地查看每次 LLM 请求与 tool trace。
+
+**已完成**：
+- 阶段一：`GAPromptMiddleware` 轮内动态 prompt 冻结；`ToolOutputBudgetMiddleware` 统一单条 ToolMessage 4000 字符上限并落盘 `logs/tool_results/<date>/<tool>_<id>.txt`；`code_run` 单流 20000→6000；QQ 聊天单轮 `max_turns=12`；`periodic_hints` 防循环阈值改为 `min(100,max(6,max_turns-2))`；RAG 向量排序追加 `chunk_key/day/content/id` tie-breaker；QQ 会话 thread 统一 `chat_id`，`_pending_interrupt` 改 `chat_id` 键。
+- 阶段二：`context.py` 拆分 `build_static_system_prompt` / `build_dynamic_context`，新增 `CONTEXT_SUMMARY_HEADER` 与确定性 `compact_history_summary`；`state.py` 新增 `context_summary` / `context_compacted_through`；`ContextCompactionMiddleware` 按 `base + (summary_chars + messages_chars) * 0.55` 估算 token，默认 `CONTEXT_TOKEN_SOFT_LIMIT=30000` / `CONTEXT_BASE_TOKENS=14000` / `CONTEXT_KEEP_ROUNDS=4` / `CONTEXT_SUMMARY_MAX_LINES=24`，超水位才折叠旧消息并保留最近轮次（当前轮完整保留）；`GAPromptMiddleware` 将动态 `SystemMessage` 插到最后一条 `HumanMessage` 之前；`graph.py` 生产链更新为 `ContextCompaction → GAPrompt → ToolOutputBudget → GATurnLogic → ModelRetry`。
+- Phoenix：新增 `src/gacore/observability.py`（`init_tracing`/`shutdown_tracing`，失败 open、幂等）、`tests/test_observability.py`；`Config` 新增 `PHOENIX_ENABLED` / `PHOENIX_ENDPOINT` / `PHOENIX_PROJECT_NAME`；`start.py`、`frontends/qq.py`、`scheduler.py` 接入初始化/退出 flush；`pyproject.toml` 新增 optional extra `observability`；dev-console `services.json` 注册 `phoenix` 服务；`docs/tools-usage-guide.md` §5 补充安装/配置/排障说明。
+- 文档：更新 `docs/context-token-cost-root-cause-guide.md` §8、§9（含阶段二落地记录与真实兼容性验证）、`docs/langTrack-tech.md` §9.45/§9.46、本路书与 `docs/architecture-flow.mmd`；`.env.example` 补充 context budget 键。
+
+**实测验证**：
+- 真实 DeepSeek 兼容性：用本机 `.env` 的 `deepseek-flash` 经 `get_llm(..., bind_tools=False)` 发送 `[System(静态), Human(旧), AI(旧), System(dynamic), Human(当前)]`，返回 `STATUS=OK`、`mango`、usage 85 input / 19 output，确认支持动态 `SystemMessage` 插在历史消息中。
+- `pytest apps/withlanggraph/tests -q` → **2320 passed, 1 warning**；`tests/test_context_budget.py` 10 passed；`tests/test_character_system_prompt.py` 适配后通过；ruff 针对改动文件全绿。
+- 历史峰值回放模拟 183→67 条消息，消息字符 191,411→46,013（-76.0%）。
+
+**偏差说明**：`gacore` 因成本原因仍保持停止，未重启；本次未触发真实聊天模型调用（仅一次最小布局探针）；压缩系数与 14k 基线为粗估，后续按 `logs/llm_calls` usage 校准；重型工具结构化 compact、checkpoint 归档与可选 LLM 摘要留作后续项。
+
+**待办更新**：完成上下文 token 阶段一/二、DeepSeek 动态 system 兼容性验证、Phoenix 接入；新增后续优化：重型工具结构化 compact、checkpoint 治理、水位参数按真实 usage 校准、ContextEditing/Summarization 兜底。

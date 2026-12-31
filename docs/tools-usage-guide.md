@@ -1,8 +1,8 @@
 # 新增工具使用指导（bilibili-cli / sgcc-power / 华为训练营 MCP）
 
-> 日期：2026-12-30
+> 日期：2026-12-30（2026-12-31 补充 Phoenix）
 > 适用环境：本机 Windows，主要路径位于 `D:\AAAmyPrj\github`
-> 本文覆盖三个新增/接入工具：B 站命令行工具、国网电费仪表盘、华为运动健康 MCP。
+> 本文覆盖：B 站命令行工具、国网电费仪表盘、华为运动健康 MCP、Arize Phoenix LLM 追踪。
 
 ---
 
@@ -286,3 +286,92 @@ Cherry Studio 手工填写时：
 - B 站：不落库；`bili_history` 工具已透出 `progress_seconds / progress_percent / finished / meaningful`，`_BILI` 日报源会展示“看完/已看 X/Y/点开即走”标记与当日观看概览。
 - 聊天/伴随工具新增：`electricity_summary`、`health_summary`。
 - KG 抽取：`_SGCC`、`_HEALTH` 的 `detail_body` 已加入 `events` 与 `patterns` 两个通道的素材路由。
+
+---
+
+## 5. Arize Phoenix（LLM 可观测性 / Trace 看板）
+
+### 5.1 安装位置与当前状态
+
+| 项 | 值 |
+|---|---|
+| 项目目录 | `D:\AAAmyPrj\github\phoenix` |
+| 虚拟环境 | `D:\AAAmyPrj\github\phoenix\.venv` |
+| 版本 | `arize-phoenix 19.18.0`（通过官方 PyPI 包安装，未拉取完整 GitHub 源码） |
+| 启动入口 | `pythonw.exe -m phoenix.server.main serve --host 127.0.0.1 --port 6006` |
+| 数据目录 | `D:\AAAmyPrj\github\phoenix\data`（`PHOENIX_WORKING_DIR`） |
+| 访问地址 | http://127.0.0.1:6006/ |
+| dev-console 服务 | `phoenix`（端口 6006，仪表盘可一键启停，带“打开”按钮） |
+
+> 说明：上游仓库对象较多（30 万+），直接 `git clone` 很慢；服务端实际只需 `arize-phoenix` Python 包，所以用 `uv pip install arize-phoenix` 安装到独立虚拟环境，未占用 mono 主环境。首次冷启动需要导入大量依赖并做数据库迁移，可能等待 1～3 分钟；迁移完成后再次启动会快很多。
+
+### 5.2 启动与查看
+
+推荐通过 dev-console 管理：
+
+```powershell
+# 查看状态
+$h = @{ "X-DevConsole-Token" = "dev-console-local" }
+Invoke-RestMethod -Uri "http://127.0.0.1:8787/api/status" -Headers $h
+
+# 启动 / 停止（POST JSON）
+Invoke-RestMethod -Uri "http://127.0.0.1:8787/api/start"  -Method Post -Headers $h -ContentType "application/json" -Body '{"service":"phoenix"}'
+Invoke-RestMethod -Uri "http://127.0.0.1:8787/api/stop"   -Method Post -Headers $h -ContentType "application/json" -Body '{"service":"phoenix"}'
+```
+
+启动完成后打开 http://127.0.0.1:6006/ ，左侧项目列表应能看到 `withlanggraph`。
+
+也可以手动运行（在 `D:\AAAmyPrj\github\phoenix` 下）：
+
+```powershell
+$env:PHOENIX_WORKING_DIR = "D:\AAAmyPrj\github\phoenix\data"
+.\.venv\Scripts\python.exe -m phoenix.server.main serve --host 127.0.0.1 --port 6006
+```
+
+### 5.3 withlanggraph 接入配置
+
+追踪默认关闭，按需开启；关闭时不会导入 Phoenix / OpenTelemetry 依赖。
+
+在 `apps/withlanggraph/.env` 中配置（本机已写入）：
+
+```dotenv
+PHOENIX_ENABLED=1
+PHOENIX_ENDPOINT=http://127.0.0.1:6006/v1/traces
+PHOENIX_PROJECT_NAME=withlanggraph
+```
+
+| 配置项 | 默认值 | 说明 |
+|---|---|---|
+| `PHOENIX_ENABLED` | 关闭 | `1/true/yes/on` 开启 |
+| `PHOENIX_ENDPOINT` | `http://127.0.0.1:6006/v1/traces` | Phoenix OTLP HTTP 接收地址 |
+| `PHOENIX_PROJECT_NAME` | `withlanggraph` | Phoenix UI 里的项目名 |
+
+代码接入：
+
+- `src/gacore/observability.py`：`init_tracing()` / `shutdown_tracing()`
+  - 使用 `arize-phoenix-otel` 的 `register(batch=True, verbose=False)`
+  - 使用 `openinference-instrumentation-langchain` 的 `LangChainInstrumentor`
+  - 幂等、失败 open：依赖缺失或 collector 异常只告警，不影响 QQ / 调度主流程
+- 入口初始化：`start.py`、`gacore/frontends/qq.py`、`gacore/scheduler.py`
+- 退出时 `shutdown_tracing()` 会 `force_flush` 再关闭 exporter，避免丢失尾部 span
+- 推荐依赖（`apps/withlanggraph/pyproject.toml` 的 optional extra `observability`）：
+  - `arize-phoenix-otel>=0.17`
+  - `openinference-instrumentation-langchain>=0.1`
+- 当前已安装到 mono `.venv`：`arize-phoenix-otel 0.17.5`、`openinference-instrumentation-langchain 0.1.94`
+
+> 注意：mono 使用单环境 `uv sync`，同步时如果不想丢掉这两个包，需要显式带 `--extra observability`（与 `--extra vector --extra qq` 一样）。
+
+### 5.4 能看到什么 / 安全边界
+
+- 每次 QQ 对话、工具调用、LangGraph 步骤、DeepSeek/LLM 请求会形成 trace；可在 UI 查看输入输出、耗时、token、工具参数与错误。
+- Phoenix 只监听 `127.0.0.1:6006`，数据仅落本机 `D:\AAAmyPrj\github\phoenix\data`，不上传云端。
+- Trace 会包含聊天内容与系统提示（和本地 `llm_requests.jsonl` 同等级隐私），不要将 Phoenix 端口暴露到公网。
+
+### 5.5 验证与排障
+
+- 已验证链路：`init_tracing()` + 本地 LangChain 调用 → `shutdown_tracing()` 强制 flush → Phoenix GraphQL 查询到项目 `withlanggraph` 的 trace（traceCount 从 0 变 1）。
+- 排障记录：
+  - Phoenix 默认工作目录 `C:\Users\<你>\.phoenix` 在当前受限终端可能无写权限；必须设置 `PHOENIX_WORKING_DIR=D:\AAAmyPrj\github\phoenix\data`。
+  - 首次启动日志可能停在 SQL 迁移/依赖导入阶段，等端口 6006 返回 200 即可；日志在 dev-console 对应运行目录的 `services/phoenix.log`。
+  - 若不想再收 trace：把 `PHOENIX_ENABLED` 改为 `0` 并重启 gacore；或先停止 Phoenix 服务（上报失败不会中断聊天）。
+  - 当前 gacore 因成本原因处于停止状态；下次从 dev-console 启动 gacore 时会自动加载追踪配置并开始上报。

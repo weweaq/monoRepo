@@ -1,9 +1,10 @@
 # gacore 上下文 Token 成本根因分析与治理指南
 
 - 分析日期：2026-12-31
+- 修订：2026-12-31 续讨论补充「缓存分层（轮内/跨轮）」「裁剪与缓存冲突」「优先级修订」「补充优化项」
 - 分析对象：`apps/withlanggraph` 交互聊天链路（QQ / 群聊 / 主动任务共用核心 graph）
 - 数据来源：`logs/2026-12-31/llm_requests.jsonl`（截至 12:23 的 119 次 DeepSeek 调用）、`logs/2026-12-31/app.jsonl`、`memory/qq_chat_log.jsonl`、`data/qq_user_threads.json`、`data/gacore_chat.db`
-- 状态：**只读分析结论，未改动运行代码**；本文作为后续修复与验收的指导文档
+- 状态：**分析结论，未改动运行代码**；本文作为后续修复与验收的指导文档
 
 ---
 
@@ -11,7 +12,7 @@
 
 2026-12-31 上午 DeepSeek 账单约 ¥12.09，本地日志对应 119 次调用、**6,698,398 input tokens / 42,594 output tokens**，其中 **cache_read 仅 787,072 tokens（11.75%）**。费用几乎全部来自反复发送的超长输入上下文，而不是输出长文。
 
-根因不是单点，而是 **五个问题叠加**：
+根因不是单点，而是 **五个问题叠加（另有一个治理缺口 R6）**：
 
 | 级别 | 根因 | 直接后果 |
 |---|---|---|
@@ -20,8 +21,30 @@
 | P0 | 每次工具调用都重建动态 system prompt（时间戳、RAG 召回抖动） | 前缀缓存几乎全失效，约 88% 输入按 cache miss 计费 |
 | P1 | 工具结果无预算，且 34 个工具全部常驻 | `code_run`、`bili_history`、`health_summary` 等大结果永久留在历史里 |
 | P1 | 单轮最多 40 次模型调用，防循环提示阈值 100 永远触发不到 | 一次提问可连续触发 19～31 次工具循环 |
+| P1/P2 | 会话存储与成本治理缺口（checkpoint 膨胀、无轮次级预算/告警） | `gacore_chat.db` 约 288MB；异常时不能自动降级或阻断 |
 
 核心量化事实：**峰值单次请求 106,701 input tokens，其中 tool 消息 177,851 字符，占全部消息字符的 84.4%；用户真实输入仅 1,045 字符（0.5%）。**
+
+### 0.1 续讨论修订：缓存未命中是第一优先级
+
+固定 token 量的前提下，按 DeepSeek 官方价格（`deepseek-flash` / V4.1-Flash-1214，高峰时段：缓存命中输入 0.04 元/百万 tokens、未命中输入 2 元/百万 tokens、输出 8 元/百万 tokens；空闲时段减半）计算，**命中价约为未命中的 1/50，而不是此前口算的 1/10**。以今天的 6,698,398 input tokens / 42,594 output tokens（其中 787,072 命中、5,910,948 未命中）估算：
+
+| 缓存命中率（token 量不变） | 估算输入+输出成本 | 相对当前 |
+|---|---:|---:|
+| 当前 11.75% | 约 ¥12.2（账单 ¥12.09） | — |
+| 80% | 约 ¥3.23 | 约 -73% |
+| 90% | 约 ¥1.92 | 约 -84% |
+| 95% | 约 ¥1.27 | 约 -90% |
+| 100%（理论极限） | 约 ¥0.61 | 约 -95% |
+
+> 该价格来自 DeepSeek API Docs「模型 & 价格」（2026-12-31 查询）：<https://api-docs.deepseek.com/zh-cn/quick_start/pricing.md>；上下文缓存规则见 <https://api-docs.deepseek.com/zh-cn/guides/kv_cache/>。缓存未命中在当前成本中占绝对主导，命中率每提升一点收益都远大于此前按 10 倍价差估算的结果。
+
+因此：
+
+1. **缓存命中是最大的单价杠杆，优先修 R3**（同一用户轮内冻结 prompt、稳定前缀、动态后置）。
+2. **但不能只修缓存**：即使全部命中，10 万 tokens 的长上下文仍有延迟、限流、上下文窗口和缓存失效风险，且缓存 token 依然收费；R1/R4 的裁剪与工具预算负责降低「量」。
+3. **缓存与裁剪必须联合设计**：从消息列表头部删除旧轮次会改变前缀，导致历史段缓存失效；不能一边从头部滑动裁剪、一边假设历史段还能命中缓存。详见 R3 的「缓存分层」。
+4. 本轮修订后的优先级：**R3 缓存稳定性 → R1 裁剪（按缓存友好布局）+ R4 工具预算 → R2 thread 隔离 → 循环上限/checkpoint/成本观测**。
 
 ---
 
@@ -231,18 +254,63 @@ return request.override(system_message=SystemMessage(content=prompt))
 - 全天 6,698,398 input tokens，只有 787,072 命中缓存，命中率 11.75%。
 - 另外：`_with_message_timestamp(text)` 已经在每条用户消息前注入 `[本条消息真实时间 ...]` 作为权威时钟，system 中再放每秒变化的时间锚点属于重复且破坏缓存的设计。
 
+#### 官方机制确认（DeepSeek 上下文硬盘缓存）
+
+DeepSeek 官方文档确认这是业界通用的 prompt / context caching 做法，并非自创：
+
+1. 上下文硬盘缓存默认开启；后续请求只要与之前请求在**前缀上完整匹配到已落盘的缓存前缀单元**，重复部分就按缓存命中计费。
+2. 缓存前缀单元会在这些位置产生：每次请求的**用户输入结束位置**、**模型输出结束位置**、系统检测到的**公共前缀**、以及长上下文中间按固定 token 间隔落盘的位置。
+3. 官方「例一：多轮对话」正是跨轮缓存的依据：第一轮 `system + user1`，第二轮追加 `assistant1 + user2`，只要第一轮前缀完整不变，第二轮即可命中第一轮的缓存前缀单元。
+4. 工具调用循环同理：模型输出（tool_call）结束位置会形成缓存前缀单元，下一轮请求若保留同样的 system / 历史 / 上一条 tool_call，再追加 tool result，就能命中前面的部分；一旦 system 顶部的时间戳或 RAG 变化，前缀单元不再匹配，后续全部按未命中计费。
+5. 官方说明缓存是尽力而为、缓存构建耗时秒级、闲置后自动清理（几小时到几天）；同时提供 `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens` 指标。因此修复重点是让前缀保持稳定可匹配，并用实测命中率验证，而不是假设 100% 命中。
+
+行业对照（2026-12-31 官方文档）：
+
+- **OpenAI**：prompt caching 默认开启，复用「提示开头不变的 tokens」；文档明确「Cache reuse requires the entire rendered prefix to match」，即前缀中任何改动之后的缓存条目都不能匹配；静态共享内容放开头、可变内容放后面是官方建议用法，缓存折扣最高可到 95%。
+- **Anthropic**：按 `tools → system → messages` 的顺序构造缓存前缀，可用 `cache_control` 设在静态块末尾；官方专门提醒把 `cache_control` 放在保持不变的最后一个块，如果把时间戳/每次请求不同的内容放进断点块，前缀 hash 永远对不上，每轮都会只写不读。默认 5 分钟 TTL，可扩展 1 小时；写入缓存比普通输入更贵（5m 写 1.25x、1h 写 2x），所以不是「写越多越好」，而是尽量命中已写前缀。
+
+结论：**「前缀完全匹配才命中 + 动态内容放尾部 + 同一轮冻结 prompt」是业界标准做法**；我们的问题在于把每秒变化的时间戳和每次抖动的 RAG 放进了 prompt 最前面的 system，导致缓存系统性失效。
+
+#### 缓存分层：轮内缓存 vs 跨轮缓存
+
+这里把一个用户消息及其触发的所有工具调用称为一个「用户轮」。
+
+- **轮内缓存（第一阶段，必须优先）**
+  - 同一用户轮内第 2、3、… 次模型调用，会把基础 system、工具定义、历史消息、本轮用户消息和此前的工具调用结果作为前缀。
+  - 只要本轮动态上下文冻结，前面的内容字节不变，新增的只有上一条 AI tool_call 和 Tool result；其余前缀可以命中缓存。
+  - 今天日志里的大量调用正是这种形态：09:22 一轮连续 31 次、10:44 一轮连续 12 次、11:03 一轮连续 19 次。轮内缓存是最大、最直接的降本来源。
+- **跨轮缓存（第二阶段）**
+  - 用户发出下一条消息时，新请求会携带上一轮留下的 system、工具定义和历史消息；如果这些前缀与上一轮最后一次请求相同，则新用户轮的**第一次**模型调用也能命中缓存，只有新追加的用户消息等少数 token 按 miss 计费。
+  - 没有跨轮缓存时，每条新用户消息的首个请求都会把携带的几万 token 历史重新按 miss 计费；在保留 6 轮窗口、连续多轮对话的场景下尤其明显。
+  - 跨轮缓存依赖「稳定前缀 + append-only / 受控压缩」，不是免费开启的；如果从消息列表头部 `trim` 删除旧轮次，消息前缀在第一个 message 处就变了，后面的历史都无法再命中，最多只剩 system + tools 的稳定前缀能命中。
+- **为什么轮内缓存优先、跨轮缓存第二阶段**
+  - 轮内缓存只需要把动态 prompt 按轮冻结、移除每调用秒级时间戳、RAG 每轮只算一次，改动小、收益覆盖大部分调用。
+  - 跨轮缓存涉及历史窗口策略与压缩时机；可以先做「静态 system + tools 稳定前缀」拿到部分跨轮收益，再评估是否需要 append-only 历史 + 尾部动态块 + 显式压缩点。
+- **缓存友好布局**
+
+```text
+[稳定前缀：静态 system + 角色卡 + 工具定义（跨轮字节不变）]
+[历史消息区：窗口裁剪或受控压缩后的历史消息]
+[本轮动态上下文：时间 / RAG / 日报 / 事实卡（按轮冻结，放到尾部）]
+[本轮用户消息 + 工具调用循环（append-only 追加）]
+```
+
+  注意：若从历史区头部删除消息，历史段前缀会失效一次；执行压缩/裁剪的时机应显式设计并接受这次缓存重建，不能「一边从头裁剪，一边期待历史段继续命中」。
+
 #### 修复要点
 
 1. **动态上下文按「用户轮」冻结，而不是按「模型调用」重建**：
-   - 以最近一条 `HumanMessage` 的 id/内容 + thread 作为 turn key，在进程内缓存本次轮次的完整 system prompt（RAG、日报摘要、事实卡、mood 等）；
+   - 以最近一条 `HumanMessage` 的 id/内容 + thread 作为 turn key，在进程内缓存本次轮次的动态块（RAG、日报摘要、事实卡、mood、时间等）；
    - 同一轮内的多次工具调用复用同一字符串；用户发下一条消息才失效重建；
    - 重启后首次重建可接受。
-2. **把动态注入从 system 前缀挪走**：
-   - 推荐最终形态：稳定前缀（基础规则/角色卡/工具定义）放在最前，动态背景（RAG、日报、事实卡、时间）放到历史消息之后或独立尾部消息；这样跨 turn 的长历史前缀也能被缓存；
+2. **静态前缀与动态块分离**：
+   - 静态基础 system、角色卡和工具定义保持字节稳定；动态背景放到历史消息之后或独立尾部消息；
    - 最小改动方案（先止血）：至少保证同一用户轮内 system 完全不变，移除每秒变化的 system 时间戳（保留用户消息时间 + `get_time` 工具即可）；
-   - 周期提示（`periodic_hints` 依赖 `current_turn`）不要为了刷新提示而破坏 system 缓存：把提示作为尾部的临时消息/在循环控制层处理，基础 system 保持冻结。
+   - 周期提示（`periodic_hints` 依赖 `current_turn`）不要为了刷新提示而破坏 system 缓存：把提示作为尾部的临时消息 / 在循环控制层处理，基础 system 保持冻结。
 3. **RAG 召回每轮只执行一次**：在用户轮开始时召回，按固定查询、固定排序（`ORDER BY dist, chunk_key` 之类确定性次序）写入本轮提示缓存；不要在每个工具调用里重新查 embedding/向量库，也不要把召回结果抖动带进前缀。
-4. **缓存命中观测**：日志已含 `input_token_details.cache_read`，修复后对同一 183 条消息场景验证 cache_read 占比是否显著上升。
+4. **缓存命中观测要区分轮内/跨轮**：
+   - 日志已含 `input_token_details.cache_read`，除了看全天命中率，还要看「同一轮内第 2 次及以后调用」的 `cache_read` 是否随前一次请求的 token 量增长；
+   - 另看「新用户轮首调用」是否命中稳定 system+tools 前缀（若实现跨轮布局，再观察历史段是否命中）。
 
 ---
 
@@ -270,6 +338,7 @@ return request.override(system_message=SystemMessage(content=prompt))
 
 - 在 middleware 发送模型前，对所有 `ToolMessage` 内容做统一硬上限（例如 4,000 字符，保留头尾 + 截断标记 + 原始 artifact 路径）；或由各工具自行返回摘要 + `artifact_path`。
 - 完整结果落盘到 `logs/tool_results/` 或已有日志目录，模型需要细节时再读指定片段，避免原始数据永久占据上下文。
+- **预算应以 token 计量，而不只是字符数**：字符上限是工具侧的低成本保护；middleware 侧需按模型 tokenizer/估算器统计本轮上下文 token，超预算时按优先级裁剪（先旧工具结果 → 再低优先级明细 → 保留最新用户消息、当前轮工具配对和稳定前缀）。
 
 #### 4.2 34 个工具常驻、schema 固定占约 1.9 万字符
 
@@ -311,34 +380,53 @@ return request.override(system_message=SystemMessage(content=prompt))
 
 ---
 
+### R6（P1/P2）会话存储与成本治理缺口
+
+1. **checkpoint 膨胀与清理**
+   - `data/gacore_chat.db` 已达约 288MB；`request.override(messages=...)` 只裁剪发给模型的消息，不会缩小 checkpoint。
+   - 进程重启后仍会从 checkpoint 恢复同一 thread；若没有清理/归档，旧线程会持续变大。
+   - 建议：配合 R2 修正 thread key 后，提供按 thread 的 `/new` 清理、旧 thread 归档/保留策略（TTL 或大小阈值）、后台压缩/归档任务；群聊若采用共享群 thread，要同时设计并发锁与静默取消语义，避免多人同时触发同一 thread 状态竞争。
+2. **成本观测与预算护栏**
+   - 目前只有 `llm_requests.jsonl` 事后分析；应在用户轮级别聚合 `model_calls`、`tool_calls`、`input/output/cache tokens`、峰值消息字符数/工具体积，并记录轮内/跨轮命中情况。
+   - 设置告警与自动降级阈值（例如单轮调用次数、单次 input token、单日估算费用）；Phoenix 已接入可用于查看 trace 和输入输出，它负责可观测性，不能替代运行时预算拦截。
+3. **任务路由（按需评估）**
+   - 闲聊、群聊、后台 proactive、日报生成、KG 抽取可以有不同的模型/上下文/工具预算策略；至少先把群聊与 `fast_reply` 的限制做实，再评估是否为后台任务单独配置更便宜的模型或独立开关。
+
+---
+
 ## 3. 推荐修复顺序与验收标准
 
-### 阶段 P0：先止血（必须优先）
+### 阶段 P0：先止血（按缓存优先调整顺序）
 
-1. **恢复历史窗口裁剪**
-   - 修改 `GAPromptMiddleware._inject_prompt()`：`request.override(messages=trim_messages(request.messages), system_message=...)`，并对被丢弃的旧轮次追加 `fold_history()` 摘要；
-   - 保持 checkpoint 不变；确认无重复折叠/无孤儿 `ToolMessage`。
-2. **拆分私聊 / 群聊 thread**
-   - 统一 thread key（`user:{openid}` / `group:{group_openid}`）；
-   - 覆盖 `_run_agent`、resume、`/new`、`_resume_agent`、图片路径及 `qq_user_threads.json` 迁移。
-3. **冻结每用户轮的 system prompt、消除时间戳缓存破坏**
-   - 同一轮工具循环复用同一份 system prompt；
+1. **冻结每用户轮的动态 prompt、消除时间戳缓存破坏（R3，第一优先）**
+   - 同一轮工具循环复用同一份动态块；
    - RAG 每轮召回一次并固定排序；
    - 移除 system 内每秒变化的时间戳（用户消息已有 `[本条消息真实时间]` + `get_time` 工具）；
-   - 逐步将动态背景块从 system 前缀移到历史尾部。
+   - 稳定基础 system/角色卡/工具定义前缀，将动态背景块放到历史消息之后或独立尾部消息；
+   - 先保证**轮内缓存**生效，再按 R3 的布局逐步评估跨轮缓存。
+2. **恢复历史窗口裁剪，并显式选择缓存策略（R1）**
+   - 修改 `GAPromptMiddleware._inject_prompt()`：`request.override(messages=trim_messages(request.messages), system_message=...)`，并对被丢弃的旧轮次追加 `fold_history()` 摘要；
+   - 保持 checkpoint 不变；确认无重复折叠/无孤儿 `ToolMessage`；
+   - 明确：从历史头部裁剪会让历史段前缀失效，只能依赖稳定 system+tools 前缀的跨轮命中；不要把「滑动裁剪」和「跨轮历史缓存」当成同时自动成立；
+   - 若后续要拿历史段跨轮命中，再按 R3 设计「append-only 历史 + 尾部动态块 + 显式压缩点」。
+3. **拆分私聊 / 群聊 thread（R2）**
+   - 统一 thread key（`user:{openid}` / `group:{group_openid}`）；
+   - 覆盖 `_run_agent`、resume、`/new`、`_resume_agent`、图片路径及 `qq_user_threads.json` 迁移。
 
 **阶段验收指标（建议）**：
 
 - 对同一条 183 条消息/17.8 万字符工具历史重放，单次请求峰值 input 从 10.67 万降到 **≤ 2.5 万～3 万 tokens**（取决于窗口 6 轮与工具压缩效果）；
-- 同一用户轮内连续两次模型调用的 system prompt 字节级一致（使缓存前缀可命中）；
-- 同场景 cache_read 占比从 11.75% 提升到 **≥ 50%**（以修复后日志实测为准）；
+- 同一用户轮内连续两次模型调用的动态/system prompt 字节级一致，且第 2 次请求的 `cache_read` 能覆盖前一次请求的绝大多数 tokens；
+- 新用户轮首个请求至少能命中稳定的 system+tools 前缀（若跨轮布局落地，再验证历史段命中）；
+- 同场景全天 cache_read 占比从 11.75% 提升到 **≥ 50%**（以修复后日志实测为准，区分轮内/跨轮统计）；
 - 群聊与私聊消息不再出现在同一 thread；群里 `/new` 能清掉群 thread；私聊 thread 不被群聊污染。
 
-### 阶段 P1：控制工具面与循环
+### 阶段 P1：控制工具面、循环与存储
 
-1. 工具输出预算：`code_run`、`bili_history`、`health_summary`、`electricity_summary`、`langTrack_stats` 返回 compact 摘要；完整数据落盘/按需下钻；middleware 侧统一 ToolMessage 硬上限兜底。
-2. 场景化工具白名单（群聊/guest/fast reply 与 owner full chat 分离）。
+1. 工具输出预算：`code_run`、`bili_history`、`health_summary`、`electricity_summary`、`langTrack_stats` 返回 compact 摘要；完整数据落盘/按需下钻；middleware 侧统一 ToolMessage 硬上限 + token 预算兜底。
+2. 场景化工具白名单（群聊/guest/fast reply 与 owner full chat 分离），减少每轮约 1.9 万字符工具 schema 的固定开销。
 3. 单轮工具轮次软/硬上限、重复调用拦截、修复 `periodic_hints` 阈值。
+4. checkpoint/thread 生命周期治理（R6）：`/new`、旧 thread 归档/清理、数据库体积阈值和群聊共享 thread 并发语义。
 
 **验收指标**：
 
@@ -349,10 +437,11 @@ return request.override(system_message=SystemMessage(content=prompt))
 
 ### 阶段 P2：可观测性与回归防漂移
 
-1. 新增按用户轮次的成本聚合日志与阈值告警；
-2. 增加 middleware 级集成测试（不是只测死代码 `build_turn_prompt`）；
-3. 更新 `ARCHITECTURE.md` / `ROADMAP.md` / `langTrack-tech.md`，统一「滑动窗口、历史折叠、缓存前缀、thread 隔离」的现行事实；
-4. 对 `tests/test_tools_qq_push.py`、`tests/test_context.py`、`tests/test_middleware.py`、QQ thread 相关测试全量回归。
+1. 新增按用户轮次的成本聚合日志与阈值告警（区分轮内缓存命中与跨轮稳定前缀命中）；
+2. 设置预算护栏：单次 input token、单用户轮次调用数、单日估算费用告警/自动降级；Phoenix 看板用于排查 trace，不代替运行时拦截；
+3. 增加 middleware 级集成测试（不是只测死代码 `build_turn_prompt`）；
+4. 更新 `ARCHITECTURE.md` / `ROADMAP.md` / `langTrack-tech.md`，统一「缓存分层、滑动窗口、历史折叠、缓存前缀、thread 隔离」的现行事实；
+5. 对 `tests/test_tools_qq_push.py`、`tests/test_context.py`、`tests/test_middleware.py`、QQ thread 相关测试全量回归。
 
 ---
 
@@ -362,11 +451,12 @@ return request.override(system_message=SystemMessage(content=prompt))
 |---|---|
 | middleware 裁剪 | 构造 20 轮 + 多工具调用历史，`GAPromptMiddleware` 实际传给 fake LLM 的 messages 只含最近 6 轮，且首条为 `HumanMessage`，没有孤立 `ToolMessage` |
 | 折叠摘要 | 被裁掉的旧轮次进入 `=== Earlier context ===`，窗口内消息不重复出现；历史时间戳带 `[历史@时间戳]` |
-| system 缓存稳定性 | 同一用户消息触发的多次模型调用，system 字符串完全一致；不同用户消息才重建 |
-| 缓存破坏回归 | 校验 system 内不再包含秒级变化时间；RAG 召回在同一 turn 内只调用一次 |
+| 轮内缓存稳定性 | 同一用户消息触发的多次模型调用，动态/system 块字节级一致；第 2 次请求 `cache_read` 能覆盖前一次请求的绝大多数 tokens（用 fake provider/capture request 断言） |
+| 跨轮稳定前缀 | 新用户消息到来时，静态 system + 工具定义保持字节一致；若采用滑动裁剪，测试应明确历史段前缀会变化，不错误期待历史缓存命中；动态块位于历史之后/尾部 |
+| 缓存破坏回归 | 校验 system 内不再包含秒级变化时间；RAG 召回在同一 turn 内只调用一次；轮内不重复重建 fact card |
 | thread 隔离 | owner 私聊 thread != owner 群聊 thread；群成员 A/B 按产品策略共享/隔离；`/new` 清理键一致 |
-| checkpoint 保留 | 裁剪只发生在模型请求层；图 checkpoint 仍保留完整历史，`/new` 才删除 |
-| 工具输出预算 | 超大 stdout/JSON 被截断或转 artifact，模型收到的 ToolMessage 字符数不超上限 |
+| checkpoint 保留与治理 | 裁剪只发生在模型请求层；图 checkpoint 仍保留完整历史，`/new` 才删除；旧 thread 归档/清理和数据库体积阈值有测试 |
+| 工具输出预算 | 超大 stdout/JSON 被截断或转 artifact，模型收到的 ToolMessage 字符数不超上限；超出本轮 token 预算时按约定优先级裁剪 |
 | 循环保护 | 模拟连续重复工具调用，超过软/硬上限触发收束/拒绝，不再继续重发全上下文 |
 
 ---
@@ -378,6 +468,8 @@ return request.override(system_message=SystemMessage(content=prompt))
 3. **不要简单改 system 为固定字符串**：日报/关键背景/RAG 仍有业务价值；正确做法是「按用户轮冻结 + 动态后置 + 确定性召回」，而不是删除能力。
 4. **迁移 thread 时保留旧数据**：旧 owner 混合 thread 不再用于群聊；私聊可以继续使用或 `/new` 开新会话；不要静默删除用户历史 checkpoint。
 5. **注意副作用**：`build_system_prompt()` 当前每次调用会写 fact card detail（`write_fact_card_detail`），按轮冻结后同时能消除重复写盘；修改时需检查该副作用路径。
+6. **缓存命中不是免费，也不是万能**：命中 token 仍按折扣价计费；只修缓存不裁剪，峰值 10 万 tokens 仍会带来延迟、限流和上下文窗口风险；只裁剪不修缓存，单价仍按未命中计费。两者必须组合推进。
+7. **裁剪与跨轮缓存冲突**：从消息列表头部删除旧轮次会使历史段前缀失效；这是产品取舍而不是可以同时自动成立的效果。优先保证轮内缓存；跨轮历史缓存需要 append-only 历史 + 尾部动态块 + 显式压缩点，压缩时接受一次缓存重建。不要把「滑动窗口」和「历史段跨轮命中」写进同一份必达验收项。
 
 ---
 
@@ -420,3 +512,164 @@ print(len(rows), dict(tot))
 ```
 
 > 说明：日志中 `session` 是进程级 session id（重启会变化），判断是否同一对话请以消息历史（同一条 checkpoint thread）为准。
+
+---
+
+## 8. 补充：峰值工具结果归因与治理方案调研（2026-12-31）
+
+### 8.1 峰值请求里的 17.8 万字符由谁贡献
+
+对 11:24:55 的峰值请求（183 条消息、106,701 input tokens）逐条统计 `ToolMessage`：
+
+| 工具 | 条数 | 字符数 | 占 tool 字符比例 |
+|---|---:|---:|---:|
+| `code_run` | 53 | 98,924 | 55.6% |
+| `health_summary` | 1 | 18,085 | 10.2% |
+| `langTrack_stats` | 1 | 17,841 | 10.0% |
+| `electricity_summary` | 2 | 12,796 | 7.2% |
+| `bili_history` | 1 | 12,006 | 6.8% |
+| `read_daily` | 4 | 6,890 | 3.9% |
+| `web_scan` | 2 | 5,567 | 3.1% |
+| `file_read` | 1 | 2,711 | 1.5% |
+| `search_daily` | 5 | 2,246 | 1.3% |
+| 其他 | 6 | 785 | 0.4% |
+| **合计** | **76** | **177,851** | 100% |
+
+结论：
+
+1. 前 5 个工具占全部 tool 字符的 **89.8%**，占全部消息字符（191,411）的约 **83%**。
+2. 不是单次工具返回十几万，而是 **53 条历史 `code_run` 结果**在同一 thread 里累积（平均 1,866 字符/条，最大 21,839 字符/条），再加 4 个数据工具的完整明细 JSON。
+3. 工具 schema 约 19,209 字符，34 个工具每次请求常驻。
+4. **35.4 万**是“118 次调用 × 平均 3 万上下文 × 10% 未命中”的**全天累计**示例，不是单次请求；单次真实峰值是 **10.67 万 tokens**。
+
+### 8.2 社区方案与可复用工具
+
+#### 框架内置（优先，mono 当前 `langchain 1.4.0` 已安装）
+
+- `ContextEditingMiddleware` + `ClearToolUsesEdit`：超阈值时清理旧 tool result（对齐 Anthropic `clear_tool_uses_20250919`），参数含 `trigger`、`keep`、`clear_at_least`、`exclude_tools`。
+- `SummarizationMiddleware`：超阈值后将旧历史摘要化。
+- `ToolCallLimitMiddleware` / `ModelCallLimitMiddleware`：限制单工具 / 整个 run 的调用次数与轮次。
+- `LLMToolSelectorMiddleware`：按需选取工具，减少 34 个工具 schema 的常驻负担。
+- 注意：清理旧消息会改写历史前缀，与 DeepSeek prefix cache 冲突；只能在明确的压缩边界使用，日常仍应在**工具源头**截断。
+
+#### GitHub 参考项目
+
+| 项目 | 说明 | 建议 |
+|---|---|---|
+| `langchain-ai/deepagents` | LangChain 官方 agent harness；大工具结果转存文件系统、工具参数瘦身、上下文超限时摘要压缩 | 参考/借鉴其 context engineering 实现；成熟度最高 |
+| `chopratejas/headroom` | 本地压缩 tool 输出、日志、文件、RAG 片段；库 / 代理 / MCP；声称 JSON 类可省 60~95% | 可评估，需验证关键事实/JSON 保真 |
+| `microsoft/LLMLingua` | 小模型 prompt token 压缩，最高约 20x | 适合长自然语言；不建议直接压账单/健康等精确结构化数据 |
+| `verve-sh/ctxl` | 大输出转 SQLite，返回 handle，按需 search/slice | 思路参考；项目较新 |
+| `Taha-azizi/contextpress` | 确定性上下文压缩，强调 cache-safe：只压 uncached 尾部 | 思路参考；项目较新 |
+| `nac7/tooltrim` / `drkokorev/context-diet` / `Jagganu/context-slim` | tool 输出截断、摘要 + 文件兜底 | 思路参考；成熟度低 |
+
+### 8.3 落地决策
+
+1. **源头瘦身优先**：`code_run` 降输出上限；重型数据工具返回紧凑结果；大输出转 `logs/tool_results/` artifact，只在上下文保留预览 + 路径。
+2. **中间件统一兜底**：新增 `ToolOutputBudgetMiddleware` 对每个 `ToolMessage` 做硬预算截断，保证任何现有/未来工具都不能把大块原文直接塞进上下文。
+3. **轮内缓存优先**：`GAPromptMiddleware` 按用户轮缓存动态 system prompt，并把 `trim_messages()` 真正接回生产路径。
+4. **循环收敛**：聊天入口降低单轮上限，修复防循环提示永远触发不到的阈值；RAG 向量排序加确定性 tie-breaker。
+5. **thread 隔离**：群聊与私聊统一用 `chat_id` 作为会话 thread key，修复 `/new`、resume、rollover 的键不一致。
+
+### 8.4 本次落地实现（2026-12-31）
+
+已按 P0 方向实现并通过回归：
+
+- **轮内 prompt 冻结 + 裁剪接入**
+  - `src/gacore/middleware.py::GAPromptMiddleware`
+  - 新增 `_prompt_turn_key()` / `_cached_system_prompt()`：按「最后一条 HumanMessage + 本轮动态字段 + latency hints」缓存 system prompt；同一用户轮内连续工具调用复用同一字符串。
+  - `_inject_prompt()` 现在调用 `trim_messages()`，模型只收到最近 6 个用户轮（更早历史仍留在 checkpoint）。
+- **统一工具输出预算**
+  - `src/gacore/middleware.py::ToolOutputBudgetMiddleware`
+  - 在 `wrap_tool_call` / `awrap_tool_call` 拦截所有 `ToolMessage`；单条默认 **4,000 字符**（`TOOL_OUTPUT_MAX_CHARS` 可覆盖），超出保留头尾预览 + 原文路径。
+  - 原始大输出落盘到 `logs/tool_results/<YYYY-MM-DD>/<tool>_<id>.txt`，模型可按需再读。
+  - 已加入 `src/gacore/graph.py` 的生产 middleware 链。
+- **重型输出源头收敛**
+  - `src/gacore/tools/code_run.py`: 单流输出上限 `20000 -> 6000` 字符。
+- **循环与提示阈值**
+  - `qq.py`: 聊天单轮 `max_turns` 压低到 **12**（定时任务仍保留各自配置）。
+  - `context.py::periodic_hints(..., anti_loop_after=...)`: 防循环提示阈值按 `max_turns - 2` 计算（聊天 12 轮时第 11 轮起提示），不再出现 `turn > 100` 永远不可达。
+- **RAG 确定性**
+  - `vector_store.py`: pgvector `ORDER BY dist` 追加 `chunk_key` / `day` / `content` / `id` tie-breaker，避免同分结果顺序抖动导致 prompt 变化。
+- **会话 thread 隔离**
+  - `qq.py`: `_thread_for()` 统一接收会话键；`_run_agent()`、`_handle_images_v2()`、`_turn_input_in_checkpoint()` 使用 `chat_id`（C2C=`user_id`，群聊=`group_openid`），私聊与群聊不再共用 owner thread。
+  - `_pending_interrupt` 改用 `chat_id` 键；`/stop`、`ask_user` resume 保持一致。
+
+**历史峰值回放验证**：把 11:24:55 的 183 条消息按「保留最近 6 轮 + 工具每条最多 4,000 字符」模拟，消息数 183→67，消息字符 191,411→46,013，减少 **76.0%**；工具字符 177,851→44,677。
+
+**测试**：`apps/withlanggraph/tests/test_context_budget.py` 新增 7 个用例；全量 `2317 passed`。
+
+**仍待优化（下一阶段）**：
+1. 跨轮缓存：当前依然有「system 里秒级时间戳 + 头部裁剪导致跨轮前缀变化」，下一步可把动态时间/日报/RAG 块后置到历史之后，并按业务选择是否保留更多历史。
+2. 工具输出语义压缩：`health_summary` / `electricity_summary` / `langTrack_stats` / `bili_history` 仍是整块 JSON 被截断，下一步做结构化 compact + `detail` 参数，比截断 JSON 更省 token 且不丢字段。
+3. checkpoint 治理：裁剪仅作用于模型请求，`gacore_chat.db` 仍有历史膨胀；需要归档/清理策略。
+4. `ContextEditingMiddleware` / `SummarizationMiddleware` 作为超长会话兜底，只在明确压缩边界启用，避免破坏前缀缓存。
+
+---
+
+## 9. 阶段二：token 水位 + 高水位压缩 + 稳定前缀（2026-12-31 续）
+
+### 9.1 决策
+
+不再采用「每轮从消息列表头部删旧消息」的固定滑窗，改为：
+
+1. **稳定前缀**
+   - 静态 system prompt（资产规则、角色卡、工具桥接）保持不变。
+   - 时间锚点、RAG、日报、生活事实卡、Working checkpoint、periodic hints 等动态块拆到末尾的独立 `SystemMessage`，插在当前用户消息之前。
+   - 这样静态 system + 摘要 + 历史在跨轮之间保持前缀稳定；动态块只在用户轮变化，不污染静态 zone。
+2. **token 水位触发，而非固定轮数**
+   - 默认估算：`输入 tokens ≈ 固定基线 + (消息字符 + 摘要字符) × 0.55`。
+   - 默认 `CONTEXT_BASE_TOKENS=14000`（静态 system + 34 个工具 schema + 动态块粗略基线）。
+   - 默认 `CONTEXT_TOKEN_SOFT_LIMIT=30000`；未超过水位时**完全不裁剪、不压缩**，历史只追加，争取跨轮缓存命中。
+   - 可用环境变量覆盖：`CONTEXT_TOKEN_SOFT_LIMIT` / `CONTEXT_BASE_TOKENS` / `CONTEXT_KEEP_ROUNDS` / `CONTEXT_SUMMARY_MAX_LINES`。
+3. **高水位时压缩一次**
+   - 触发时把旧历史确定性折叠为结构化摘要（不调用额外 LLM，不做额外计费）：
+     - `HumanMessage` -> `[用户] ...`
+     - `AIMessage` -> `[韩立] ...`（必要时附带工具名）
+     - 旧工具结果不再全文保留；全文已在 `logs/tool_results/` artifact 中
+     - 统一加 `[历史@时间戳]` 标记，避免被误读为当前事实
+   - 保留最近 `CONTEXT_KEEP_ROUNDS=4` 个完整用户轮；如果压缩后仍超水位，逐步降到 2 轮，但**当前用户轮永远完整保留**。
+   - 摘要 + 截断位置（`context_summary` / `context_compacted_through`）写入 `GAState`；压缩只在边界发生一次，之后继续追加直到下次超水位。
+4. **兼容与保护**
+   - `trim_messages()` 保留为旧路径/工具函数，不再作为生产请求的默认裁剪方式。
+   - 不变更 LangChain checkpoint 历史原文，只影响发送给模型的请求视图。
+   - 单条工具输出上限继续由 `ToolOutputBudgetMiddleware` 兜底。
+
+### 9.2 预期效果
+
+- 轮内工具调用：动态块位置固定在当前用户消息之前，静态前缀 + 历史 + 动态块全部可缓存，工具追加只产生新增 token。
+- 跨轮：未超过水位时历史只追加，前缀稳定；达到水位才压缩一次，缓存重建一次后重新稳定。
+- 绝对 token：即使工具输出很多，也会在超过 30k 估算水位时把旧轮次折叠到摘要，不再无限滚雪球。
+
+### 9.3 阶段二落地实现（2026-12-31）
+
+- **提示词静态/动态拆分**
+  - `src/gacore/context.py`
+    - 新增 `build_static_system_prompt(state, cfg)`：只包含资产 `sys_prompt.txt`、时间铁律、回应分层铁律、当前角色卡和工具桥接，同一角色卡内保持不变。
+    - 新增 `build_dynamic_context(state, cfg)`：原 prompt 中的 companion 自记忆/状态/情绪、daily、RAG、rollover、生活事实卡、记忆背景铁律、回复风格、proposal、Working checkpoint、periodic hints、时间锚点等动态块。
+    - `build_system_prompt()` 保留为 `static + dynamic` 兼容包装，旧路径与单测不破坏。
+    - 新增 `CONTEXT_SUMMARY_HEADER` 与 `compact_history_summary()`：确定性折叠旧消息（Human/AI 摘要、跳过 ToolMessage 原文、加历史时间标记、限制行数与字符尾长）。
+- **请求布局与状态字段**
+  - `src/gacore/state.py`: `GAState` 新增 `context_summary`、`context_compacted_through`（`new_state` 初始化 `""` / `0`）。
+  - `src/gacore/middleware.py::GAPromptMiddleware`
+    - 静态前缀按 `active_card` 缓存；动态上下文沿用轮内 key 冻结缓存。
+    - 请求布局：leading `SystemMessage(静态前缀 + 可选摘要)` → `messages[cutoff:]` → 当前用户消息前插入动态 `SystemMessage`。
+    - 通过 `ModelRequest.override(system_message=..., messages=...)` 下发，不改写 checkpoint 原始历史。
+- **token 水位压缩**
+  - `src/gacore/middleware.py::ContextCompactionMiddleware`（在 `before_model` 运行，`graph.py` 中位于 `GAPromptMiddleware` 之前）
+    - 估算公式：`base_tokens + int((summary_chars + messages_chars) * 0.55)`。
+    - 未超过 `CONTEXT_TOKEN_SOFT_LIMIT` 直接返回 `None`，历史只追加。
+    - 超过水位时按最后 K 个 `HumanMessage` 边界折叠旧消息到 `context_summary`，仅返回 state update 写入 `context_summary` / `context_compacted_through`。
+    - 保留轮数初始 `CONTEXT_KEEP_ROUNDS=4`；压缩后仍超水位时逐轮降到 1，当前用户轮始终完整保留。
+  - 环境变量：`CONTEXT_TOKEN_SOFT_LIMIT=30000`、`CONTEXT_BASE_TOKENS=14000`、`CONTEXT_KEEP_ROUNDS=4`、`CONTEXT_SUMMARY_MAX_LINES=24`。
+- **测试**
+  - `tests/test_context_budget.py` 扩充到 10 个用例：静态/动态拆分、轮内冻结、动态块位置、摘要头注入、水位前后压缩、逐步降轮、`before_model` state update 经 `create_agent` 生效、工具输出预算、防循环提示、thread key 隔离。
+  - `tests/test_character_system_prompt.py` 适配新的 system message 拆分（角色卡在 leading static message，不再假设位于最后一条 system 消息）。
+  - 受影响四文件回归 `80 passed`；全量 `apps/withlanggraph/tests` 回归 **`2320 passed`**。
+
+### 9.4 已知风险与后续验证
+
+1. **真实 provider 兼容性已验证（2026-12-31）**：通过 `gacore.llm.get_llm(..., bind_tools=False)` 使用本机 `.env` 的 `DEEPSEEK_MODEL=deepseek-flash` 实测发送 `[System(静态), Human(旧), AI(旧), System(dynamic), Human(当前)]` 布局，接口返回 HTTP 成功并正确复述前文码字（`STATUS=OK`、内容 `mango`、usage 85 input / 19 output）。说明 DeepSeek 当前接口接受在历史消息中、最后一条 `HumanMessage` 之前插入额外 `SystemMessage(dynamic)`；若未来切换 provider 或接口策略变化，仍可在单测中保留该兼容性探针并在失败时降级为 leading system / Human 前置标记。
+2. **估算精度**：0.55 token/字符与固定 14k 基线为粗估；真实数据上线后应按 `logs/llm_calls` 的 usage 校准，避免过早压缩（缓存重建）或过晚压缩（费用上升）。
+3. **压缩粒度**：当前只保留最近轮次摘要，不做 LLM 语义摘要；对长对话中久远但关键的约束可能丢失，后续可考虑确定性提取 + 可选 LLM 摘要。
+4. **重型工具结构化 compact 与 checkpoint 治理**仍保持为后续优化项（见 8.4 节）。

@@ -3705,3 +3705,36 @@ sequenceDiagram
 **配置**：`Config.from_env` 新增 `sgcc_db_path`（`SGCC_DB_PATH`）、`huawei_db_path`（`HUAWEI_HEALTH_DB`）、`huawei_connector_root`（`HUAWEI_CONNECTOR_ROOT`）、`huawei_python`（`HUAWEI_PYTHON`）；默认指向 `D:\AAAmyPrj\github\` 下兄弟目录。
 
 **验证**：`tests/test_local_data_adapters.py` 覆盖只读适配/`as_of`/构建器 fail-open；`test_tools_bili_history.py` 新增进度标记用例；connector `tests/test_sync_store.py` 覆盖幂等增量与失败隔离。withlanggraph 全量 `2292 passed`，connector `322 passed, 12 skipped`；重启 `gacore` 后日志确认 `life-sync` 注册、下次 `2026-12-31T03:02:18+08:00` 执行。
+
+## 9.45 上下文 token 成本治理（2026-12-31）
+
+**目标**：降低 DeepSeek 单轮/长对话的重复输入与缓存失效成本，同时不牺牲当前用户轮完整上下文。
+
+**请求布局与中间件链**：
+- `graph.py::_build_core_agent` 生产 middleware 顺序：`ContextCompactionMiddleware → GAPromptMiddleware → ToolOutputBudgetMiddleware → GATurnLogicMiddleware → ModelRetryMiddleware`。
+- `context.py::build_static_system_prompt` 产出固定前缀（`sys_prompt.txt`、时间铁律、回应分层铁律、当前角色卡、工具桥接）；`build_dynamic_context` 产出动态块（companion 自记忆/状态/情绪、daily、RAG、rollover、生活事实卡、记忆背景铁律、回复风格、proposal、Working checkpoint、periodic hints、时间锚点）。`build_system_prompt` 保留为两者串联兼容入口。
+- `GAPromptMiddleware::_inject_prompt` 通过 `ModelRequest.override` 下发：leading `SystemMessage(静态前缀 + 可选 [更早对话摘要])` → `messages[context_compacted_through:]` → 最后一条 `HumanMessage` 前插入动态 `SystemMessage(dynamic)`。静态前缀按 `active_card` 缓存；动态上下文按轮内 key 冻结（最后一条 Human + 本轮动态字段 + hints）。
+- `state.py::GAState` 新增 `context_summary`、`context_compacted_through`，由 `new_state` 初始化为 `""` / `0`。
+
+**工具输出预算**：
+- `ToolOutputBudgetMiddleware` 在 `wrap_tool_call` / `awrap_tool_call` 截断所有 `ToolMessage`；默认单条 4000 字符（`TOOL_OUTPUT_MAX_CHARS`），保留头尾预览与 `logs/tool_results/<date>/<tool>_<id>.txt` artifact 路径。
+- `tools/code_run.py` 单流输出上限 20000→6000 字符。
+
+**token 水位压缩**：
+- `ContextCompactionMiddleware::before_model` 估算 `base_tokens + int((summary_chars + messages_chars) * 0.55)`；默认 `CONTEXT_TOKEN_SOFT_LIMIT=30000`、`CONTEXT_BASE_TOKENS=14000`、`CONTEXT_KEEP_ROUNDS=4`、`CONTEXT_SUMMARY_MAX_LINES=24`，均可由环境变量覆盖。
+- 未超水位返回 `None`（历史只追加）；超水位按最近 `K` 个 `HumanMessage` 边界折叠旧消息到 `context_summary` 并写入 `context_compacted_through`；`compact_history_summary` 为确定性折叠（不调 LLM），Human→`[用户]`、AI→`[韩立]`（或 `[韩立调用工具]`）、跳过 ToolMessage 原文、带 `[历史@时间戳]`；压缩后仍超水位时逐步把 `K` 降到 1，当前用户轮始终完整保留。
+- 其他阶段一改动：`qq.py` 聊天单轮 `max_turns=12`、会话 thread 统一 `chat_id`（C2C=`user_id`，群=`group_openid`）、`_pending_interrupt` 改 `chat_id` 键；`context.py::periodic_hints(anti_loop_after=...)` 按 `max_turns-2` 触发；`vector_store.py` RAG 排序追加确定性 tie-breaker（`chunk_key/day/content/id`）。
+
+**兼容性实测（2026-12-31）**：`gacore.llm.get_llm(..., bind_tools=False)` 使用 `.env` 的 `deepseek-flash` 发送 `[System(静态), Human(旧), AI(旧), System(dynamic), Human(当前)]`，返回 `STATUS=OK`、内容 `mango`、usage 85 input / 19 output，确认 DeepSeek 接受历史消息中插入动态 `SystemMessage`。
+
+**验证**：`tests/test_context_budget.py` 10 例（静态/动态拆分、轮内冻结、动态位置、摘要头、水位前后、降轮、state update 接线、工具预算、防循环、thread 隔离）+ `test_character_system_prompt.py` 适配；全量 `2320 passed`；详见 `docs/context-token-cost-root-cause-guide.md` §8、§9。
+
+**已知边界**：估算系数与基线为粗估，后续用 `logs/llm_calls` usage 校准；重型工具目前为统一字符截断，结构化 compact、checkpoint 归档与可选 LLM 摘要仍为后续项。
+
+## 9.46 Phoenix 本地 LLM 可观测性（2026-12-31）
+
+- `src/gacore/observability.py` 提供幂等、失败 open 的 `init_tracing(cfg)` / `shutdown_tracing()`：`PHOENIX_ENABLED=1` 时用 `arize-phoenix-otel` 的 `register(batch=True, verbose=False)` + `openinference-instrumentation-langchain` 的 `LangChainInstrumentor` 上报 OTLP HTTP；退出时 `force_flush` 再关闭 exporter。
+- `Config` 新增 `phoenix_enabled` / `phoenix_endpoint`（默认 `http://127.0.0.1:6006/v1/traces`）/ `phoenix_project_name`（默认 `withlanggraph`）；入口 `start.py`、`frontends/qq.py`、`scheduler.py` 在启动时初始化并在退出时关闭。
+- 依赖放在 `pyproject.toml` optional extra `observability`（`arize-phoenix-otel>=0.17`、`openinference-instrumentation-langchain>=0.1`），关闭时不导入 OTel；`uv sync` 需显式带 `--extra observability`。
+- dev-console `services.json` 注册 `phoenix` 服务（127.0.0.1:6006，前端按钮），本机安装路径与使用说明见 `docs/tools-usage-guide.md` §5。
+- 验证：`tests/test_observability.py` 覆盖开关/幂等/失败 open/关闭 flush；实测链路初始化 → LangChain 调用 → flush → Phoenix GraphQL 查到项目 `withlanggraph` trace。
