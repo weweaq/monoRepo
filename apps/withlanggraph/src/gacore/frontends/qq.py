@@ -934,7 +934,75 @@ def _build_intents() -> botpy.Intents:
 
 
 
+_GROUP_MENTION_RE = re.compile(r"<@!?[^>]+>")
+
+
+def _full_group_at_message_payload(data: dict) -> dict | None:
+    """Normalize a full-mode GROUP_MESSAGE_CREATE payload.
+
+    Full group-message mode (机器人获取群内全部消息) pushes every message through
+    GROUP_MESSAGE_CREATE instead of GROUP_AT_MESSAGE_CREATE.  Only messages that
+    actually mention the bot are handed to the agent; mention tokens are stripped
+    from the text (other members keep an @昵称 form) so command/QA routing works.
+    """
+    mentions = data.get("mentions")
+    if not isinstance(mentions, list):
+        return None
+
+    def _is_you(m: object) -> bool:
+        if not isinstance(m, dict):
+            return False
+        val = m.get("is_you")
+        return val is True or str(val).lower() == "true"
+
+    if not any(_is_you(m) for m in mentions):
+        return None
+
+    by_id = {}
+    for m in mentions:
+        if not isinstance(m, dict):
+            continue
+        for key in ("member_openid", "id"):
+            value = str(m.get(key) or "")
+            if value:
+                by_id[value] = m
+
+    def _replace(match: re.Match[str]) -> str:
+        inner = match.group(0)[2:-1].lstrip("!")
+        mention = by_id.get(inner)
+        if mention is None or _is_you(mention):
+            return " "
+        name = str(mention.get("member_nickname") or mention.get("username") or "").strip()
+        return f"@{name}" if name else " "
+
+    cleaned = re.sub(r"\s+", " ", _GROUP_MENTION_RE.sub(_replace, str(data.get("content") or ""))).strip()
+    if not cleaned:
+        return None
+    out = dict(data)
+    out["content"] = cleaned
+    return out
+
+
+def _install_group_full_message_parser() -> None:
+    """Teach botpy 1.2.x to parse GROUP_MESSAGE_CREATE (full group-message mode)."""
+    from botpy.connection import ConnectionState
+
+    if hasattr(ConnectionState, "parse_group_message_create"):
+        return
+
+    def parse_group_message_create(self, payload):
+        normalized = _full_group_at_message_payload(payload.get("d") or {})
+        if normalized is None:
+            return
+        message = GroupMessage(self.api, payload.get("id", None), normalized)
+        self._dispatch("group_message_create", message)
+
+    ConnectionState.parse_group_message_create = parse_group_message_create
+
+
 def _make_bot_class(app: QQApp):
+
+    _install_group_full_message_parser()
 
     class QQBot(botpy.Client):
 
@@ -970,6 +1038,12 @@ def _make_bot_class(app: QQApp):
 
 
         async def on_group_at_message_create(self, message: GroupMessage) -> None:
+
+            await app.on_message(message, is_group=True)
+
+
+
+        async def on_group_message_create(self, message: GroupMessage) -> None:
 
             await app.on_message(message, is_group=True)
 
