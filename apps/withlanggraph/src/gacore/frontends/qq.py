@@ -225,9 +225,9 @@ _MERGE_WATCHDOG_SECONDS: Final = 8.0
 
 # --------------------------------------------------------------------------- fast-reply gate
 # Casual one-liners get a *fast* turn, not a second reply implementation: the same
-# graph / prompt / delivery / accounting path runs with no tools bound and with the
-# vector-recall step skipped (see state.fast_reply). Anything borderline is let
-# through ("fail open") so no legitimate question is ever short-circuited.
+# graph / tools / prompt / delivery / accounting path runs with only the vector-recall
+# step skipped (see state.fast_reply). Anything borderline is let through ("fail open")
+# so no legitimate question is ever short-circuited.
 _FAST_REPLY_MAX_LEN: Final = 5  # only genuinely filler-length messages use the fast turn
 _FAST_REPLY_WHITELIST: Final = frozenset({
     "吃饭", "干饭", "饿了", "吃了吗", "吃了么", "早饭", "午饭", "晚饭", "夜宵", "宵夜",
@@ -830,7 +830,7 @@ def _with_message_timestamp(text: str) -> str:
 
 
 def fast_reply_detect(text: str) -> bool:
-    """Gate for the fast (tool-less, RAG-less) turn used by casual one-liners.
+    """Gate for the fast (RAG-less) turn used by casual one-liners.
 
     Returns True when the message is genuinely filler — a greeting, a meal/sleep/
     commute mention or a casual word — AND carries neither an intent word
@@ -1081,9 +1081,6 @@ class QQApp:
         # user_id -> whether the whole buffered burst qualifies for the fast turn
         # (AND across the burst: one real question upgrades it to the full turn).
         self._fast_pending: dict[str, bool] = {}
-        # Lazily built tool-less graph sharing the main checkpointer. Same code path as
-        # the full graph, only without tools and without vector recall.
-        self._fast_graph_cache: CompiledStateGraph | None = None
 
         # user_id -> one-shot rollover injection text, consumed by the first _run_agent
         # turn after a cross-day _maybe_rollover (kept in RAM only; never persisted).
@@ -1668,8 +1665,8 @@ class QQApp:
                 return
 
             # Fast-reply gate: filler-length casual words take the same agent path with
-            # no tools bound and no vector recall (state.fast_reply), so their reply is
-            # still planned, delivered and recorded exactly like any other. Fail-open.
+            # vector recall skipped (state.fast_reply); tools stay bound so any turn the
+            # model decides needs a tool still executes. Fail-open.
             fast = fast_reply_detect(content)
 
             # 4) Normal agent turn — buffered so a burst merges into one run.
@@ -2388,23 +2385,6 @@ class QQApp:
 
 
 
-    def _fast_graph(self) -> CompiledStateGraph:
-        """Return the cached tool-less graph used by fast-reply turns.
-
-        Same builder, same middleware, same checkpointer as the main graph — only the
-        tool list is empty. Built once per process (on the first fast turn) so a casual
-        "在干嘛" does not pay the full tool-binding + RAG cost, while still producing a
-        normal turn: one prompt, one planner, one delivery, one sent event.
-        """
-        if self._fast_graph_cache is None:
-            self._fast_graph_cache = build_graph(
-                cfg=Config.default(),
-                checkpointer=self.graph.checkpointer,
-                tool_list=[],
-            )
-            logger.info("fast reply graph built", tools=0)
-        return self._fast_graph_cache
-
     async def _run_agent(
 
         self, chat_id: str, text: str, user_id: str, *, msg_id: str | None, is_group: bool, fast: bool = False
@@ -2413,10 +2393,8 @@ class QQApp:
 
         """Run one agent turn from scratch (new HumanMessage appended to the user's thread).
 
-        ``fast`` only changes two cost knobs — no tools bound and no vector recall — the
-        turn itself still goes through the same graph, prompt, planner, delivery and
-        ``agent.message.sent`` accounting as every other turn (one path, no second
-        reply implementation).
+        ``fast`` only skips vector recall. Tools stay bound on every turn: the model can
+        still decide to call one, and a misclassified short command can still execute.
         """
 
         thread_id = self._thread_for(user_id)
@@ -2462,7 +2440,6 @@ class QQApp:
             msg_id=msg_id,
             is_group=is_group,
             user_id=user_id,
-            graph=self._fast_graph() if fast else None,
         )
 
     # ------------------------------------------------------- burst merge
@@ -2654,8 +2631,6 @@ class QQApp:
 
         user_id: str | None,
 
-        graph: CompiledStateGraph | None = None,
-
     ) -> None:
 
         """Stream graph updates: render tool calls, tool results, final answer; handle interrupts.
@@ -2672,13 +2647,11 @@ class QQApp:
 
         message sent exactly once.
 
-        ``graph`` defaults to the main graph; fast-reply turns pass the cached tool-less
-
-        graph. Tool traces are log-only unless ``QQ_TOOL_TRACE=1``.
+        Tool traces are log-only unless ``QQ_TOOL_TRACE=1``.
 
         """
 
-        graph = graph or self.graph
+        graph = self.graph
 
         reply_parts: list[str] = []
 

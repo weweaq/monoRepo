@@ -1728,10 +1728,8 @@ flowchart LR
     M[on_message 文本] --> G{fast_reply_detect}
     G -- 命中(filler, 无意图词/内容词) --> F[_enqueue_agent_turn fast=True]
     G -- 未命中 --> N[_enqueue_agent_turn fast=False]
-    F --> FG[_fast_graph: build_graph tool_list=[]]
-    N --> NG[self.graph: 全工具]
-    FG --> P[build_system_prompt: 同一套 prompt, 跳过 RAG]
-    NG --> P
+    F --> P[build_system_prompt: 同一套 prompt, fast 跳过 RAG]
+    N --> P
     P --> S[_plan_final_reply → _deliver_reply_batch → agent.message.sent]
 ```
 
@@ -1741,7 +1739,7 @@ flowchart LR
 |---|---|---|
 | 随口话判定 | `qq.py:fast_reply_detect` | ≤`_FAST_REPLY_MAX_LEN`(5) 字或命中 `_FAST_REPLY_WHITELIST`，且不含 `_INTENT_WORDS`（如何/怎么/帮我/推荐…）与新增的内容词（记忆/特性/提交/代码/报错/日志/数据…）→ True；两类词表都优先短路放行完整轮 |
 | 快速轮入口 | `qq.py:on_message` 第 4 步 | `fast = fast_reply_detect(content)` 随 `_enqueue_agent_turn(..., fast=fast)` 进入合并循环；**不再有独立的轻回应实现** |
-| 快速轮图 | `qq.py:_fast_graph` | 首次使用时 `build_graph(cfg, checkpointer=self.graph.checkpointer, tool_list=[])` 并缓存；与主图同一 middleware、同一 checkpointer，仅工具为空 |
+| 工具绑定 | `qq.py:_run_agent` | 所有轮次统一走 `self.graph`（全工具绑定）；2026-12-29 移除 tool-less `_fast_graph`，避免快速轮模型想调工具时输出原始 DSML 标记 |
 | 快速轮提示 | `context.py:_rag_recall_block` | `state.fast_reply=True` 时直接返回空串（跳过 embedding 召回），其余 prompt（角色卡/Self memory/daily/事实卡/时间锚/Style Block）完全一致 |
 | 发送与记账 | `qq.py:_stream_agent → _plan_final_reply → _deliver_reply_batch` | 快速轮与普通轮同一条发送/回执/`agent.message.sent` 链路；**任何轮次都不再发「思考中…」占位气泡**（2026-10-30，聊天里只留角色自己的话） |
 | A0 提示兜底 | `context.py:_RESPONSE_LAYER_RULES` | `build_system_prompt` 恒注入 `[回应分层铁律]`：随口话 → 一句话带过；明确提问 → 全力作答 |
@@ -1749,13 +1747,13 @@ flowchart LR
 | 模式注入 | `qq.py:_run_agent` → `state["output_mode"]="proposal"` | 仅首轮；`context.py` 在 `output_mode=="proposal"` 时追加 `=== 多方案输出模式 ===`（`_PROPOSAL_HEADER/_PROPOSAL_RULE`） |
 | 拆条发送 | `qq.py:_plan_final_reply` + `_deliver_reply_batch` | 【方案N】锚点优先 fan-out；其余按 `state.companion_context` 选 companion/atomic |
 
-**历史与取舍**：2026-08 的实现是「`trivial_detect` → 独立 `_trivial_reply`」——自带一套 prompt、不建 agent、不写 sent 事件、不进 checkpoint。2026-10-30 重构为「快速轮」：同一条图/提示/发送/记账链路，只把「工具」和「RAG 召回」两个最贵的成本项关掉。原因：双实现导致 ①角色随口说的话永远不进自我记忆（2026-10-30 实机 4 条消息里 2 条落在快道，全部未记账）；②第二套 prompt 与 Companion 的 Style/Self-memory 体系并行漂移；③长度判据 ≤8 太粗（「你有自己的记忆了」被当成随口话）。重构后 `_trivial_reply`、`_meal_period`、`_recent_user_voice`、`_stamp_memory_history` 均已删除。
+**历史与取舍**：2026-08 的实现是「`trivial_detect` → 独立 `_trivial_reply`」——自带一套 prompt、不建 agent、不写 sent 事件、不进 checkpoint。2026-10-30 重构为「快速轮」：同一条图/提示/发送/记账链路，关掉「工具」和「RAG 召回」两个最贵的成本项。2026-12-29 修复：快速轮不带工具但共用同一份工具提示与历史，模型想调工具时 DeepSeek 输出原始 DSML 标记并泄漏到 QQ；现移除 tool-less `_fast_graph`，所有轮次统一绑定工具，快速轮只跳过 RAG 召回。原因：双实现导致 ①角色随口说的话永远不进自我记忆（2026-10-30 实机 4 条消息里 2 条落在快道，全部未记账）；②第二套 prompt 与 Companion 的 Style/Self-memory 体系并行漂移；③长度判据 ≤8 太粗（「你有自己的记忆了」被当成随口话）。重构后 `_trivial_reply`、`_meal_period`、`_recent_user_voice`、`_stamp_memory_history` 均已删除。
 
 **兜底铁律**：
 
 - `fast_reply_detect` 未命中 → 完整轮；命中但模型/图异常 → 走既有 `_stream_agent` 异常分支，不阻塞消息循环。
 - 合并突发消息时 `fast` 取 AND：一条正经问题会把整轮升级成完整轮；被取消轮次的 replay 文本一律强制完整轮。
-- 分诊只影响「工具与 RAG 成本」，不触碰 checkpoint/线程映射，也不再分出第二条发送实现。
+- 分诊只影响「RAG 成本」，工具始终绑定，不触碰 checkpoint/线程映射，也不再分出第二条发送实现。
 
 **已知边界**：白名单/意图词/内容词均为静态词表，线上语料可能需要微调；快速轮无工具，因此那些本该查库/查文件才能回答的短句（例如「在干嘛」被回「在看火」）仍按闲聊作答。
 

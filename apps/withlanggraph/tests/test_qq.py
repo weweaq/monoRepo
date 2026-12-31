@@ -624,46 +624,29 @@ async def test_real_question_uses_the_full_turn(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_run_agent_fast_flag_selects_the_fast_graph(monkeypatch) -> None:
+async def test_run_agent_fast_flag_only_skips_rag(monkeypatch) -> None:
     app = QQApp(MagicMock())
     app._stream_agent = AsyncMock()
-    fast_graph = MagicMock(name="fast_graph")
-    app._fast_graph = MagicMock(return_value=fast_graph)
     monkeypatch.setattr(qq, "actor_id_for", lambda openid, companion, card: None)
 
     await app._run_agent("chat", "在干嘛", "user-1", msg_id=None, is_group=False, fast=True)
 
     state = app._stream_agent.await_args.args[1]
     assert state["fast_reply"] is True
-    assert app._stream_agent.await_args.kwargs["graph"] is fast_graph
+    assert "graph" not in app._stream_agent.await_args.kwargs
 
 
 @pytest.mark.asyncio
-async def test_run_agent_full_flag_keeps_the_main_graph(monkeypatch) -> None:
+async def test_run_agent_full_flag_sets_fast_reply_false(monkeypatch) -> None:
     app = QQApp(MagicMock())
     app._stream_agent = AsyncMock()
-    app._fast_graph = MagicMock()
     monkeypatch.setattr(qq, "actor_id_for", lambda openid, companion, card: None)
 
     await app._run_agent("chat", "帮我看看日报", "user-1", msg_id=None, is_group=False)
 
     state = app._stream_agent.await_args.args[1]
     assert state["fast_reply"] is False
-    assert app._stream_agent.await_args.kwargs["graph"] is None
-    app._fast_graph.assert_not_called()
-
-
-def test_fast_graph_binds_no_tools_and_is_cached(monkeypatch) -> None:
-    app = QQApp(MagicMock())
-    captured: list[dict] = []
-    monkeypatch.setattr(qq, "build_graph", lambda **kwargs: captured.append(kwargs) or MagicMock())
-
-    first = app._fast_graph()
-    second = app._fast_graph()
-
-    assert first is second
-    assert len(captured) == 1
-    assert captured[0]["tool_list"] == []
+    assert "graph" not in app._stream_agent.await_args.kwargs
 
 
 # --------------------------------------------------------------- tool traces
@@ -700,13 +683,13 @@ async def test_tool_trace_echoes_when_explicitly_enabled(monkeypatch) -> None:
     assert app.send_text.await_args.args[1] == "[agent] -> code_run(x=1)"
 
 @pytest.mark.asyncio
-async def test_fast_turn_runs_end_to_end_without_tools_or_placeholder(
+async def test_fast_turn_runs_end_to_end_without_placeholder(
     tmp_cfg, message_llm, monkeypatch
 ) -> None:
-    """The tool-less graph really runs a turn: one reply, no 思考中 placeholder, no trace."""
+    """Fast turns keep tools bound; the turn still produces one reply, no placeholder, no trace."""
     qq._rendered_msg_ids.clear()
     llm = message_llm([AIMessage(content="在。")])
-    graph = build_graph(llm=llm, cfg=tmp_cfg, tool_list=[])
+    graph = build_graph(llm=llm, cfg=tmp_cfg)
     app = QQApp(graph)
     app.send_text = AsyncMock()
 

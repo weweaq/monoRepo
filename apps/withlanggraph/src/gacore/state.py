@@ -56,7 +56,7 @@ class GAState(AgentState[Any], total=False):
     target_day: str | None  # scheduled/rerun: historical target day for fact-card time-slicing; None = real-time today
     companion_context: CompanionTurnContext | None  # owner C2C only; enables the Self memory block
     memory_scope: str  # "owner" (default) or "guest": guests skip legacy long-term memory writes
-    fast_reply: bool  # cheap turn for casual one-liners: tool-less graph, no RAG recall
+    fast_reply: bool  # cheap turn for casual one-liners: skip RAG recall, tools stay bound
 
 
 def new_state(
@@ -76,8 +76,8 @@ def new_state(
     companion_context: set only for owner C2C turns so the system prompt can inject
     that actor's verified self-memory; group chats and non-owners keep it None.
 
-    fast_reply: casual one-liner turn — same graph/prompt/delivery path as every other
-    turn, only built without tools and without the vector-recall step (see qq.py).
+    fast_reply: casual one-liner turn — same graph/tools/prompt/delivery path as every
+    other turn, only the vector-recall step is skipped (see qq.py).
 
     memory_scope: ``"owner"`` (default) keeps the legacy long-term-memory path; ``"guest"``
     marks a group-chat or non-owner turn so ``memory_maintain`` never writes user memory.
