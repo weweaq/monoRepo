@@ -134,7 +134,10 @@ def _run_e2e_assert(cfg: Config) -> None:
     asyncio.run(run())
 
     assert seen, "model was never called"
-    prompt = seen[-1]
+    # Phase 2 splits the prompt into a static leading SystemMessage (rules + role
+    # card) and a dynamic SystemMessage placed before the current user turn; scan
+    # both parts rather than assuming the persona is in the last system message.
+    prompt = "\n".join(seen)
     # The first '# 娜美' heading is the display name and is stripped by card_prompt;
     # the body text is what must land in the system prompt alongside the bridge.
     assert "我要画出世界地图" in prompt

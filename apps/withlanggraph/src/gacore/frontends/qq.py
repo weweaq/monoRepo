@@ -218,6 +218,10 @@ _TOOL_TRACE_ENABLED: Final = (os.environ.get("QQ_TOOL_TRACE", "") or "").strip()
 }
 
 # Burst messages from one user inside this window are merged into a single agent turn.
+# Interactive chat turn cap: scheduled jobs keep Config.max_turns (default 40), but a
+# single QQ user message must not run 20+ full-context tool loops. 12 is enough for
+# multi-step lookups while keeping one turn's cost bounded.
+_CHAT_MAX_TURNS: Final = 12
 _MERGE_WINDOW_SECONDS: Final = 1.2
 # A cancelled turn can leave the checkpoint lock busy; never let that hang the merge loop.
 _CHECKPOINT_TIMEOUT_SECONDS: Final = 3.0
@@ -281,7 +285,7 @@ _QA_MATCH_TIMEOUT: Final = 25
 
 _processed_ids: deque[str] = deque(maxlen=2000)          # dedupe by message id
 
-_pending_interrupt: dict[str, dict] = {}                 # user_id -> graph config awaiting resume
+_pending_interrupt: dict[str, dict] = {}                 # chat_id -> graph config awaiting resume
 
 def _user_threads_file() -> Path:
 
@@ -1636,7 +1640,7 @@ class QQApp:
 
                 if content.strip() == "/stop":
 
-                    _pending_interrupt.pop(user_id, None)
+                    _pending_interrupt.pop(chat_id, None)
 
                 await self._handle_command(chat_id, content, user_id=user_id, msg_id=msg_id, is_group=is_group)
 
@@ -1686,9 +1690,9 @@ class QQApp:
 
 
 
-            # 3) If this user has a pending ask_user interrupt, resume the graph.
-            if user_id in _pending_interrupt:
-                config = _pending_interrupt.pop(user_id)
+            # 3) If this conversation has a pending ask_user interrupt, resume the graph.
+            if chat_id in _pending_interrupt:
+                config = _pending_interrupt.pop(chat_id)
                 asyncio.create_task(self._resume_agent(chat_id, content, config, msg_id=msg_id, is_group=is_group, user_id=user_id))
                 return
 
@@ -2122,11 +2126,11 @@ class QQApp:
 
         await asyncio.sleep(_IMAGE_WAIT_TIMEOUT)
 
-        config = _pending_interrupt.pop(user_id, None)
+        config = _pending_interrupt.pop(chat_id, None)
 
         if config is not None:
 
-            await self._resume_agent(chat_id, "直接分析这张图片", config, msg_id=None, is_group=is_group)
+            await self._resume_agent(chat_id, "直接分析这张图片", config, msg_id=None, is_group=is_group, user_id=user_id)
 
 
 
@@ -2308,17 +2312,21 @@ class QQApp:
 
 
 
-    def _thread_for(self, user_id: str) -> str:
+    def _thread_for(self, conversation_id: str) -> str:
 
-        """Return (or create) the per-user thread_id so history persists across turns."""
+        """Return (or create) the thread for a conversation key.
 
-        if user_id not in _user_threads:
+        C2C passes user_id; groups pass chat_id (group_openid), so private and group
+        histories stay isolated and all group members share one group thread.
+        """
 
-            _user_threads[user_id] = f"qq-{user_id}-{uuid.uuid4().hex[:8]}"
+        if conversation_id not in _user_threads:
+
+            _user_threads[conversation_id] = f"qq-{conversation_id}-{uuid.uuid4().hex[:8]}"
             _save_user_threads()
 
 
-        return _user_threads[user_id]
+        return _user_threads[conversation_id]
 
 
 
@@ -2384,7 +2392,7 @@ class QQApp:
 
 
 
-        config = {"configurable": {"thread_id": self._thread_for(user_id)}}
+        config = {"configurable": {"thread_id": self._thread_for(chat_id)}}
 
 
 
@@ -2472,7 +2480,9 @@ class QQApp:
         still decide to call one, and a misclassified short command can still execute.
         """
 
-        thread_id = self._thread_for(user_id)
+        # chat_id is the conversation key: user_id for C2C, group_openid for groups.
+        # Using it here keeps private owner history and group history isolated.
+        thread_id = self._thread_for(chat_id)
 
         config = {"configurable": {"thread_id": thread_id}, "recursion_limit": DEFAULT_RECURSION_LIMIT}
 
@@ -2496,9 +2506,12 @@ class QQApp:
             fast_reply=fast,
             memory_scope="owner" if memory_owner else "guest",
         )  # 进入图前贴上当前真实时间
+        # Interactive chat runs shorter than scheduled jobs: cap one user turn's
+        # model/tool loop so a single question cannot trigger 20+ full-context calls.
+        state["max_turns"] = min(int(state.get("max_turns") or 40), _CHAT_MAX_TURNS)
 
         # Consume the staged cross-day rollover injection on this first turn.
-        rollover_text = self._pending_rollover.pop(user_id, None)
+        rollover_text = self._pending_rollover.pop(chat_id, None)
         if rollover_text:
             state["rollover_context"] = rollover_text
 
@@ -2586,7 +2599,7 @@ class QQApp:
                 merged = "\n".join(texts)
 
                 replay = self._merge_replay.pop(user_id, None)
-                if replay and not await self._turn_input_in_checkpoint(user_id, replay):
+                if replay and not await self._turn_input_in_checkpoint(chat_id, replay):
                     merged = f"{replay}\n{merged}"
                     fast = False  # a replayed turn may have been a full one
 
@@ -2599,7 +2612,7 @@ class QQApp:
                             await running
                         self._merge_cancel.discard(user_id)
                         inflight = self._inflight_text.pop(user_id, None)
-                        if inflight and not await self._turn_input_in_checkpoint(user_id, inflight):
+                        if inflight and not await self._turn_input_in_checkpoint(chat_id, inflight):
                             merged = f"{inflight}\n{merged}"
                             fast = False  # the cancelled turn may have been a full one
                     else:
@@ -2658,8 +2671,8 @@ class QQApp:
             self._merge_loop(chat_id, user_id, msg_id=msg_id, is_group=is_group)
         )
 
-    async def _turn_input_in_checkpoint(self, user_id: str, text: str) -> bool:
-        config = {"configurable": {"thread_id": self._thread_for(user_id)}}
+    async def _turn_input_in_checkpoint(self, conversation_id: str, text: str) -> bool:
+        config = {"configurable": {"thread_id": self._thread_for(conversation_id)}}
         try:
             state = await asyncio.wait_for(
                 self.graph.aget_state(config), timeout=_CHECKPOINT_TIMEOUT_SECONDS
@@ -2667,7 +2680,7 @@ class QQApp:
         except asyncio.TimeoutError:
             # A just-cancelled turn may still hold the checkpoint lock. Treat it as a miss
             # (the caller replays the text) instead of hanging the whole merge loop.
-            logger.warning("checkpoint read timed out, replaying in-flight text", user_id=user_id)
+            logger.warning("checkpoint read timed out, replaying in-flight text", user_id=conversation_id)
             return False
         except Exception:  # noqa: BLE001 — unknown checkpoint must not lose the message
             return False
@@ -2787,9 +2800,7 @@ class QQApp:
 
                             if isinstance(value, dict) and "question" in value:
 
-                                if user_id is not None:
-
-                                    _pending_interrupt[user_id] = config
+                                _pending_interrupt[chat_id] = config
 
                                 question = str(value.get("question") or "?")
 

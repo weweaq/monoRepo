@@ -20,7 +20,7 @@ from langchain_core.tools import tool
 from gacore.config import Config
 from gacore.jsonl_logger import get_logger
 
-_MAX_OUTPUT_CHARS: Final = 20000
+_MAX_OUTPUT_CHARS: Final = 6000
 _TRUNCATION_MARKER: Final = "\n...[output truncated]"
 _HEADER_FILENAME: Final = "code_run_header.py"
 _WINDOWS: Final = os.name == "nt"
@@ -93,7 +93,7 @@ def code_run(
 
     python runs from a temp .ai.py file (with code_run_header.py prepended); powershell runs as a
     -Command one-liner. The process is killed when timeout_seconds elapses, including its child
-    tree on Windows. Output is truncated at 20000 chars per stream. The _cfg arg is injected at
+    tree on Windows. Output is truncated at 6000 chars per stream. The _cfg arg is injected at
     runtime and excluded from the tool schema.
     """
     cfg = _cfg if _cfg is not None else _default_cfg

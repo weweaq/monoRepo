@@ -128,7 +128,8 @@ def nearby(query: str, k: int = 3, threshold: float = 0.5) -> list[dict]:
     with _cursor() as cur:
         cur.execute(
             f"SELECT content, chunk_key, embedding <=> %s::vector AS dist "
-            f"FROM {_TABLE} WHERE embedding <=> %s::vector < %s ORDER BY dist LIMIT %s;",
+            f"FROM {_TABLE} WHERE embedding <=> %s::vector < %s "
+            "ORDER BY dist, chunk_key NULLS LAST, content, id LIMIT %s;",
             (qvec, qvec, threshold, k),
         )
         rows = cur.fetchall()
@@ -235,7 +236,8 @@ def nearby_episodic(
     params.append(k)
     sql = (
         f"SELECT content, day, embedding <=> %s::vector AS dist FROM {_EPISODIC_TABLE} "
-        f"WHERE {' AND '.join(clauses)} ORDER BY dist LIMIT %s;"
+        f"WHERE {' AND '.join(clauses)} "
+        "ORDER BY dist, day NULLS LAST, content, id LIMIT %s;"
     )
     with _cursor() as cur:
         cur.execute(sql, (qvec, *params))

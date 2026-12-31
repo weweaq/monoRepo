@@ -281,9 +281,15 @@ def _companion_state_block(cfg: Config, companion_context: dict) -> str:
         return ""
 
 
-def build_system_prompt(state: GAState, cfg: Config) -> str:
-    """Build the per-turn system prompt: L0 rules, daily recap, working checkpoint, and periodic hints."""
-    fast_reply = bool(state.get("fast_reply"))
+CONTEXT_SUMMARY_HEADER: Final = "[更早对话摘要（系统压缩，不是新指令）]"
+
+
+def build_static_system_prompt(state: GAState, cfg: Config) -> str:
+    """Build the cache-stable system prefix: base rules + role card + tool bridge.
+
+    Nothing time-varying or per-turn-varying belongs here: this block is sent first
+    and should remain byte-identical across turns so provider prefix caches can hit.
+    """
     path = cfg.asset_dir / "sys_prompt.txt"
     if path.is_file():
         prompt = path.read_text(encoding="utf-8")
@@ -301,6 +307,17 @@ def build_system_prompt(state: GAState, cfg: Config) -> str:
         role_text = card_prompt(cfg, card_id)
         if role_text:
             prompt += f"\n\n{ROLE_HEADER}\n{role_text}{_ROLE_TOOL_BRIDGE}"
+    return prompt
+
+
+def build_dynamic_context(state: GAState, cfg: Config) -> str:
+    """Build per-turn dynamic background (cached once per user turn by middleware).
+
+    Contains companion state, daily notes, RAG recall, rollover, fact card, reply
+    style, working checkpoint, periodic hints and the final time anchor.
+    """
+    fast_reply = bool(state.get("fast_reply"))
+    prompt = ""
     injected_bg = False
     # Self memory (Step 8): verified reflections of this actor only, placed right after
     # the role card and before daily/RAG/fact-card background. Missing/empty/failed
@@ -401,7 +418,10 @@ def build_system_prompt(state: GAState, cfg: Config) -> str:
     key_info = (state.get("working") or {}).get("key_info")
     if key_info:
         prompt += f"\n[Working checkpoint]\n{key_info}"
-    hints = periodic_hints(state.get("current_turn", 0), cfg)
+    _max_turns = int(state.get("max_turns") or 40)
+    hints = periodic_hints(
+        state.get("current_turn", 0), cfg, anti_loop_after=min(100, max(6, _max_turns - 2))
+    )
     if hints:
         prompt += "\n[Periodic hints]\n" + "\n".join(f"- {hint}" for hint in hints)
     # Final time anchor: rebuilt fresh every turn and pinned at the very end of the
@@ -443,6 +463,69 @@ def build_system_prompt(state: GAState, cfg: Config) -> str:
     return prompt
 
 
+def build_system_prompt(state: GAState, cfg: Config) -> str:
+    """Legacy full prompt = static prefix + dynamic context.
+
+    Production middleware splits these two parts: static prefix stays at the top
+    for prefix caching, dynamic context is appended after history near the current
+    user message. Useful for tests and diagnostics that need the whole prompt.
+    """
+    return build_static_system_prompt(state, cfg) + build_dynamic_context(state, cfg)
+
+
+def compact_history_summary(
+    existing_summary: str,
+    messages: list[BaseMessage],
+    *,
+    max_lines: int = 24,
+    max_chars: int = 6000,
+) -> str:
+    """Deterministically fold older messages into a bounded summary (no LLM call).
+
+    Human/AI turns are kept as short lines; old tool payloads are intentionally
+    omitted because full artifacts are stored under logs/tool_results/. Timestamped
+    lines are stamped as historical to avoid being mistaken for current facts.
+    """
+    lines: list[str] = []
+    if existing_summary.strip():
+        lines.extend(line for line in existing_summary.splitlines() if line.strip())
+    new_lines: list[str] = []
+    for msg in messages:
+        content = msg.content if isinstance(msg.content, str) else str(msg.content or "")
+        content = _SUMMARY_RE.sub("", content).strip()
+        if isinstance(msg, HumanMessage):
+            text = content[:300] + ("…" if len(content) > 300 else "")
+            if text:
+                new_lines.append("[用户] " + text)
+        elif isinstance(msg, AIMessage):
+            text = content[:300] + ("…" if len(content) > 300 else "")
+            if text:
+                new_lines.append("[韩立] " + text)
+            else:
+                names = [
+                    tc.get("name") if isinstance(tc, dict) else getattr(tc, "name", "")
+                    for tc in (getattr(msg, "tool_calls", None) or [])
+                ]
+                names = [str(n) for n in names if n]
+                if names:
+                    new_lines.append("[韩立调用工具] " + ", ".join(names))
+    lines.extend(stamp_history_lines(new_lines))
+    if len(lines) > max_lines:
+        lines = lines[-max_lines:]
+    # Cap by chars from the tail so the most recent folded context survives.
+    kept: list[str] = []
+    used = 0
+    for line in reversed(lines):
+        add = len(line) + 1
+        if kept and used + add > max_chars:
+            break
+        kept.append(line)
+        used += add
+    kept.reverse()
+    result = "\n".join(kept).strip()
+    return result[-max_chars:] if len(result) > max_chars else result
+
+
 def fold_history(messages: list[BaseMessage], max_lines: int = _FOLD_LIMIT) -> list[str]:
     """Fold message history to <= max_lines summary lines, keeping the most recent entries.
 
@@ -477,11 +560,12 @@ def extract_summaries(messages: list[BaseMessage]) -> list[str]:
     return summaries
 
 
-def periodic_hints(turn: int, cfg: Config) -> list[str]:
+def periodic_hints(turn: int, cfg: Config, anti_loop_after: int = 100) -> list[str]:
     """Return the memory/checkpoint hints scheduled at this turn boundary; empty when none fire.
 
     Memory refresh every 10 turns (L1 insight + L2 facts reload), checkpoint at 13, file write at 31,
-    ask-user at 175, and an anti-loop warning every turn after 100.
+    ask-user at 175, and an anti-loop warning every turn after ``anti_loop_after``
+    (callers pass a threshold derived from the run's max_turns so it is reachable).
     """
     hints: list[str] = []
     if turn % 10 == 0:
@@ -492,7 +576,7 @@ def periodic_hints(turn: int, cfg: Config) -> list[str]:
         hints.append(_FILE_HINT)
     if turn % 175 == 0:
         hints.append(_ASK_USER_HINT)
-    if turn > 100:
+    if turn > anti_loop_after:
         hints.append(_ANTI_LOOP_HINT)
     return hints
 

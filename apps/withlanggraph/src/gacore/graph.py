@@ -39,7 +39,13 @@ from gacore.jsonl_logger import get_logger
 from gacore.llm import get_llm
 from gacore.memory_audit import record_audit
 from gacore.memory_maintenance import CombinedTrigger, KeywordTrigger, VectorTrigger, build_llm_judge, maintain_once
-from gacore.middleware import GAPromptMiddleware, GATurnLogicMiddleware, format_agent_error
+from gacore.middleware import (
+    ContextCompactionMiddleware,
+    GAPromptMiddleware,
+    GATurnLogicMiddleware,
+    ToolOutputBudgetMiddleware,
+    format_agent_error,
+)
 from gacore.state import GAState, new_state
 from gacore.tools import build_tool_list
 
@@ -348,7 +354,9 @@ def _build_core_agent(
         tools=tools,
         state_schema=GAState,
         middleware=[
+            ContextCompactionMiddleware(cfg),
             GAPromptMiddleware(cfg),
+            ToolOutputBudgetMiddleware(cfg),
             GATurnLogicMiddleware(),
             # Chat runs on LLM_PROVIDER (zhipu) with no cross-provider fallback; one
             # middleware-level retry with backoff absorbs a transient connection reset.

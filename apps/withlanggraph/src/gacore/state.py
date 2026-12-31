@@ -52,6 +52,8 @@ class GAState(AgentState[Any], total=False):
     pending_images: list[str]  # accumulated image paths for multi-image processing
     active_card: str | None  # active character-card id for this conversation; declared so the graph channel does not drop it
     rollover_context: str | None  # one-shot cross-day memory injection (from onboard_pack.json); cleared after first turn
+    context_summary: str | None  # deterministic compacted summary of older user turns
+    context_compacted_through: int | None  # index into messages: messages before this are folded into context_summary
     output_mode: str | None  # per-turn output formatting mode ("proposal" = multi-option reply); cleared by cleanup_images after the turn
     target_day: str | None  # scheduled/rerun: historical target day for fact-card time-slicing; None = real-time today
     companion_context: CompanionTurnContext | None  # owner C2C only; enables the Self memory block
@@ -97,4 +99,6 @@ def new_state(
         memory_scope=memory_scope,
         fast_reply=fast_reply,
         pending_images=[],
+        context_summary="",
+        context_compacted_through=0,
     )

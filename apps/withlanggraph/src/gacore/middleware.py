@@ -21,8 +21,13 @@ that reads the ``jump_to`` channel, so returning ``{"jump_to": "end"}`` / ``{"ju
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
+import threading
+import uuid
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Final
@@ -34,11 +39,17 @@ from langchain.agents.middleware import (
     Runtime,
     hook_config,
 )
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from openai import APIConnectionError, APIStatusError, APITimeoutError, RateLimitError
 
 from gacore.config import Config
-from gacore.context import build_system_prompt
+from gacore.context import (
+    CONTEXT_SUMMARY_HEADER,
+    build_dynamic_context,
+    build_static_system_prompt,
+    compact_history_summary,
+    periodic_hints,
+)
 from gacore.jsonl_logger import get_logger
 from gacore.redact import redact_text
 from gacore.state import GAState
@@ -56,6 +67,76 @@ _AGENT_ERROR_PREFIX: Final = "[Agent error:"
 # 绝不影响主链路。
 _LLM_LOG_DIRNAME: Final = "llm_calls"
 _LLM_LOG_MSG_CAP: Final = 20_000  # 单条消息在日志里的字符上限（防巨型 tool 结果撑爆行）
+
+# --- Context budget (2026-12-31) -------------------------------------------
+# 单条 ToolMessage 进入上下文前的字符上限（可通过环境变量覆盖）。超出部分落盘到
+# logs/tool_results/<日期>/，上下文里只保留头尾预览 + artifact 路径，避免 code_run
+# 或统计工具的原始大输出在历史里反复重发、破坏前缀缓存并按全价计费。
+_TOOL_OUTPUT_DIRNAME: Final = "tool_results"
+_DEFAULT_TOOL_OUTPUT_MAX_CHARS: Final = 4_000
+_PROMPT_CACHE_MAX: Final = 64
+
+
+def _tool_output_max_chars() -> int:
+    """Resolve the per-tool-message char budget from env, with a safe default."""
+    raw = os.environ.get("TOOL_OUTPUT_MAX_CHARS", "").strip()
+    try:
+        value = int(raw) if raw else _DEFAULT_TOOL_OUTPUT_MAX_CHARS
+    except ValueError:
+        value = _DEFAULT_TOOL_OUTPUT_MAX_CHARS
+    return max(500, value)
+
+
+# --- Token-watermark compaction (phase 2, 2026-12-31) ---------------------
+# Fixed turn windows break prefix caching every turn and behave badly across sparse
+# vs tool-heavy turns. Instead: append history normally; only when the estimated
+# input exceeds the watermark, fold older rounds into a deterministic summary once.
+# Keep the current round intact and retain the newest K rounds.
+_CONTEXT_TOKENS_PER_CHAR: Final = 0.55
+_DEFAULT_CONTEXT_SOFT_LIMIT: Final = 30_000
+_DEFAULT_CONTEXT_BASE_TOKENS: Final = 14_000
+_DEFAULT_CONTEXT_KEEP_ROUNDS: Final = 4
+_DEFAULT_CONTEXT_SUMMARY_MAX_LINES: Final = 24
+
+
+def _env_int(name: str, default: int, *, minimum: int, maximum: int | None = None) -> int:
+    raw = os.environ.get(name, "").strip()
+    try:
+        value = int(raw) if raw else default
+    except ValueError:
+        value = default
+    value = max(minimum, value)
+    if maximum is not None:
+        value = min(maximum, value)
+    return value
+
+
+def _context_soft_limit() -> int:
+    return _env_int("CONTEXT_TOKEN_SOFT_LIMIT", _DEFAULT_CONTEXT_SOFT_LIMIT, minimum=500)
+
+
+def _context_base_tokens() -> int:
+    return _env_int("CONTEXT_BASE_TOKENS", _DEFAULT_CONTEXT_BASE_TOKENS, minimum=0)
+
+
+def _context_keep_rounds() -> int:
+    return _env_int("CONTEXT_KEEP_ROUNDS", _DEFAULT_CONTEXT_KEEP_ROUNDS, minimum=1, maximum=20)
+
+
+def _context_summary_max_lines() -> int:
+    return _env_int(
+        "CONTEXT_SUMMARY_MAX_LINES", _DEFAULT_CONTEXT_SUMMARY_MAX_LINES, minimum=4, maximum=100
+    )
+
+
+def _message_chars(msg: Any) -> int:
+    content = getattr(msg, "content", "")
+    if isinstance(content, str):
+        return len(content)
+    try:
+        return len(json.dumps(content, ensure_ascii=False, default=str))
+    except Exception:  # noqa: BLE001
+        return len(str(content or ""))
 
 # --- Output-side time guard ------------------------------------------------
 # Asia/Shanghai (UTC+8): the project's canonical clock — the exact source the
@@ -305,21 +386,85 @@ def _build_llm_log_entry(request: ModelRequest[None]) -> dict[str, Any]:
     }
 
 
-class GAPromptMiddleware(AgentMiddleware[GAState, None, Any]):
-    """Rebuild the per-turn system prompt (rules + working checkpoint + hints).
+class ContextCompactionMiddleware(AgentMiddleware[GAState, None, Any]):
+    """Token-watermark compaction: append by default, compact once when over budget.
 
-    GA never stores the system prompt in state.messages: it is rebuilt fresh on every
-    model call. This middleware applies that behavior at the model-request level, which
-    keeps the ``messages`` channel clean (no duplicated leading SystemMessage).
-
-    Note: the full ``state.messages`` is passed to the LLM by create_agent; we do NOT
-    fold history into the system prompt — that would cause every message to appear
-    twice, triggering duplicate replies from the model.
+    Never trims on every turn. When the estimated prompt exceeds the soft limit,
+    older user rounds are folded into a deterministic summary and the kept window
+    starts at a later HumanMessage. The summary and cutoff are persisted in state so
+    subsequent requests remain byte-identical until the next watermark crossing.
     """
 
     def __init__(self, cfg: Config) -> None:
         super().__init__()
         self.cfg = cfg
+
+    def _estimate(
+        self, summary: str, messages: list[Any]
+    ) -> int:
+        chars = len(summary) + sum(_message_chars(m) for m in messages)
+        return _context_base_tokens() + int(chars * _CONTEXT_TOKENS_PER_CHAR)
+
+    def before_model(self, state: GAState, runtime: Runtime[None]) -> dict[str, Any] | None:
+        messages = list(state.get("messages") or [])
+        if not messages:
+            return None
+        cutoff = int(state.get("context_compacted_through") or 0)
+        if cutoff < 0 or cutoff > len(messages):
+            cutoff = 0
+        summary = str(state.get("context_summary") or "")
+        visible = messages[cutoff:]
+        if self._estimate(summary, visible) <= _context_soft_limit():
+            return None
+
+        human_idx = [i for i, m in enumerate(visible) if isinstance(m, HumanMessage)]
+        keep = _context_keep_rounds()
+        if len(human_idx) <= keep:
+            return None
+
+        boundary = cutoff + human_idx[-keep]
+        new_summary = compact_history_summary(
+            summary,
+            messages[cutoff:boundary],
+            max_lines=_context_summary_max_lines(),
+        )
+        # If the retained rounds are still over budget, keep fewer rounds (never
+        # drop the current in-progress user round at human_idx[-1]).
+        while keep > 1 and self._estimate(new_summary, messages[boundary:]) > _context_soft_limit():
+            keep -= 1
+            boundary = cutoff + human_idx[-keep]
+            new_summary = compact_history_summary(
+                summary,
+                messages[cutoff:boundary],
+                max_lines=_context_summary_max_lines(),
+            )
+        if boundary <= cutoff or (not new_summary and not summary):
+            return None
+        return {
+            "context_summary": new_summary,
+            "context_compacted_through": boundary,
+        }
+
+
+class GAPromptMiddleware(AgentMiddleware[GAState, None, Any]):
+    """Inject the cache-stable static prompt, compacted/original history, dynamic tail.
+
+    Request layout:
+        SystemMessage(static rules + summary)
+        ...older/recent messages up to the current HumanMessage...
+        SystemMessage(dynamic per-turn context)  # inserted just before last Human
+        HumanMessage(current user) + tool loop messages
+    Within a user turn the whole prefix (static + summary + history + dynamic) is
+    byte-identical across tool calls. Between turns history only appends until the
+    token watermark triggers compaction; the static prefix stays cacheable.
+    """
+
+    def __init__(self, cfg: Config) -> None:
+        super().__init__()
+        self.cfg = cfg
+        self._prompt_cache: OrderedDict[tuple[Any, ...], str] = OrderedDict()
+        self._static_cache: dict[str, str] = {}
+        self._prompt_lock = threading.Lock()
 
     def wrap_model_call(
         self, request: ModelRequest[None], handler: Any
@@ -358,17 +503,179 @@ class GAPromptMiddleware(AgentMiddleware[GAState, None, Any]):
         _append_llm_call_log(self.cfg, entry)
         return response
 
-    def _inject_prompt(self, request: ModelRequest[None]) -> ModelRequest[None]:
-        """Build the per-turn system message and return an overridden request.
+    def _prompt_turn_key(self, state: GAState) -> tuple[Any, ...]:
+        """Return a cache key identifying one user turn's dynamic prompt inputs."""
+        messages = state.get("messages") or []
+        last_idx = -1
+        last_text = ""
+        last_id = ""
+        for idx in range(len(messages) - 1, -1, -1):
+            msg = messages[idx]
+            if isinstance(msg, HumanMessage):
+                last_idx = idx
+                last_text = msg.content if isinstance(msg.content, str) else str(msg.content or "")
+                last_id = str(getattr(msg, "id", "") or "")
+                break
+        digest = hashlib.sha1(last_text.encode("utf-8", "ignore")).hexdigest()[:16]
+        turn = int(state.get("current_turn", 0) or 0)
+        max_turns = int(state.get("max_turns", 40) or 40)
+        hints = tuple(
+            periodic_hints(turn, self.cfg, anti_loop_after=min(100, max(6, max_turns - 2)))
+        )
+        working = state.get("working") or {}
+        key_info = str(working.get("key_info") or "") if isinstance(working, dict) else ""
+        companion = state.get("companion_context")
+        if isinstance(companion, dict):
+            companion_key = (
+                str(companion.get("actor_id") or ""),
+                str(companion.get("principal_id") or ""),
+            )
+        else:
+            companion_key = ("", "")
+        rollover = str(state.get("rollover_context") or "")
+        return (
+            last_idx,
+            last_id,
+            digest,
+            bool(state.get("fast_reply")),
+            str(state.get("active_card") or ""),
+            str(state.get("output_mode") or ""),
+            str(state.get("target_day") or ""),
+            str(state.get("memory_scope") or ""),
+            companion_key,
+            key_info,
+            hashlib.sha1(rollover.encode("utf-8", "ignore")).hexdigest()[:12],
+            hints,
+        )
 
-        Note: fold_history is intentionally not called here. create_agent already
-        passes the full state.messages to the LLM; folding them into the system
-        prompt as well would cause every message to appear twice, triggering
-        duplicate replies from the model.
-        """
+    def _static_prompt(self, state: GAState) -> str:
+        """Return the cache-stable static prefix for this role card."""
+        key = str(state.get("active_card") or "")
+        with self._prompt_lock:
+            hit = self._static_cache.get(key)
+            if hit is not None:
+                return hit
+        prompt = build_static_system_prompt(state, self.cfg)
+        with self._prompt_lock:
+            self._static_cache[key] = prompt
+        return prompt
+
+    def _cached_system_prompt(self, state: GAState) -> str:
+        """Build or reuse the frozen dynamic context for the current user turn."""
+        key = self._prompt_turn_key(state)
+        with self._prompt_lock:
+            hit = self._prompt_cache.get(key)
+            if hit is not None:
+                self._prompt_cache.move_to_end(key)
+                return hit
+        prompt = build_dynamic_context(state, self.cfg)
+        with self._prompt_lock:
+            self._prompt_cache[key] = prompt
+            self._prompt_cache.move_to_end(key)
+            while len(self._prompt_cache) > _PROMPT_CACHE_MAX:
+                self._prompt_cache.popitem(last=False)
+        return prompt
+
+    def _render_messages(self, state: GAState, dynamic: str) -> list[Any]:
+        """Respect the persisted compaction cutoff and place dynamic context last."""
+        messages = list(state.get("messages") or [])
+        cutoff = int(state.get("context_compacted_through") or 0)
+        if cutoff < 0 or cutoff > len(messages):
+            cutoff = 0
+        visible = messages[cutoff:]
+        if not dynamic.strip():
+            return visible
+        dyn_msg = SystemMessage(content=dynamic)
+        last_human = -1
+        for idx in range(len(visible) - 1, -1, -1):
+            if isinstance(visible[idx], HumanMessage):
+                last_human = idx
+                break
+        if last_human < 0:
+            return [*visible, dyn_msg]
+        return [*visible[:last_human], dyn_msg, *visible[last_human:]]
+
+    def _inject_prompt(self, request: ModelRequest[None]) -> ModelRequest[None]:
+        """Apply static prefix + summary, compaction cutoff, and dynamic tail."""
         state = request.state
-        prompt = build_system_prompt(state, self.cfg)
-        return request.override(system_message=SystemMessage(content=prompt))
+        static = self._static_prompt(state)
+        summary = str(state.get("context_summary") or "").strip()
+        leading = static
+        if summary:
+            leading = f"{static}\n\n{CONTEXT_SUMMARY_HEADER}\n{summary}"
+        dynamic = self._cached_system_prompt(state)
+        visible = self._render_messages(state, dynamic)
+        return request.override(
+            system_message=SystemMessage(content=leading),
+            messages=visible,
+        )
+
+
+class ToolOutputBudgetMiddleware(AgentMiddleware[GAState, None, Any]):
+    """Cap every ToolMessage before it enters graph state / the model context.
+
+    The truncated result keeps a head+tail preview and points at the full output saved
+    under ``logs/tool_results/<date>/`` so the model can re-read it on demand instead of
+    carrying tens of thousands of characters through every subsequent model call.
+    """
+
+    def __init__(self, cfg: Config, max_chars: int | None = None) -> None:
+        super().__init__()
+        self.cfg = cfg
+        self.max_chars = max_chars if max_chars is not None else _tool_output_max_chars()
+
+    def _save_artifact(self, tool_name: str, raw: str) -> Path | None:
+        """Best-effort dump of the full tool output to the daily artifact directory."""
+        safe = re.sub(r"[^0-9A-Za-z_.-]+", "_", tool_name or "tool").strip("_") or "tool"
+        day = datetime.now(_TZ).strftime("%Y-%m-%d")
+        path = self.cfg.logs_dir / _TOOL_OUTPUT_DIRNAME / day / f"{safe}_{uuid.uuid4().hex[:8]}.txt"
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(raw, encoding="utf-8")
+            return path
+        except OSError:
+            return None
+
+    def _cap_result(self, result: Any) -> Any:
+        if not isinstance(result, ToolMessage):
+            return result
+        content = result.content
+        if isinstance(content, str):
+            raw = content
+        else:
+            try:
+                raw = json.dumps(content, ensure_ascii=False, default=str)
+            except Exception:  # noqa: BLE001 - fall back to str for exotic payloads
+                raw = str(content)
+        if len(raw) <= self.max_chars:
+            return result
+        tool_name = str(result.name or "tool")
+        path = self._save_artifact(tool_name, raw)
+        marker = (
+            f"\n...[TOOL OUTPUT TRUNCATED: original={len(raw)} chars; "
+            f"full_output={path or 'unavailable'}]...\n"
+        )
+        budget = max(200, self.max_chars - len(marker))
+        head_len = int(budget * 0.7)
+        tail_len = budget - head_len
+        preview = raw[:head_len] + marker + (raw[-tail_len:] if tail_len > 0 else "")
+        try:
+            return result.model_copy(update={"content": preview})
+        except Exception:  # noqa: BLE001 - fallback reconstruction
+            return ToolMessage(
+                content=preview,
+                tool_call_id=result.tool_call_id,
+                name=result.name,
+                id=result.id,
+            )
+
+    def wrap_tool_call(self, request: Any, handler: Any) -> Any:
+        """Sync tool hook: cap ToolMessage results at creation time."""
+        return self._cap_result(handler(request))
+
+    async def awrap_tool_call(self, request: Any, handler: Any) -> Any:
+        """Async twin of wrap_tool_call used by astream()."""
+        return self._cap_result(await handler(request))
 
 
 class GATurnLogicMiddleware(AgentMiddleware[GAState, None, Any]):
