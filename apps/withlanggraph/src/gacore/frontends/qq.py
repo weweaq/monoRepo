@@ -124,6 +124,7 @@ from gacore.graph import DEFAULT_RECURSION_LIMIT, build_graph
 from gacore.heartbeat import DEFAULT_INTERVAL_SECONDS, Heartbeat, run_dir
 from gacore.llm import get_llm
 from gacore.jsonl_logger import get_logger
+from gacore.observability import init_tracing, shutdown_tracing
 from gacore.proactive import (
     is_mute_request,
     mute_global,
@@ -3234,6 +3235,7 @@ async def _boot() -> None:
 
         # Stop accepting reflection checks and wait a bounded time for a running one.
         shutdown_reflection_coordinator()
+        shutdown_tracing()
 
 
 
@@ -3263,7 +3265,7 @@ def main() -> None:
 
     _redirect_log()
 
-
+    init_tracing(Config.default())
 
     asyncio.run(_boot())
 

@@ -42,6 +42,7 @@ from gacore.config import Config, load_dotenv
 from gacore.feedback import save_delivered, stamp_report_bullets
 from gacore.heartbeat import Heartbeat, run_dir
 from gacore.jsonl_logger import get_logger
+from gacore.observability import init_tracing, shutdown_tracing
 from gacore.runtime import as_of_context, as_of_day, week_sunday
 from gacore.langTrack.extract import RunResult, run_extract
 from gacore.proactive import PROACTIVE_POOL, proactive_due, run_proactive_job
@@ -2014,11 +2015,14 @@ def main() -> None:
     """CLI entry point: load .env, run the scheduler loop forever (Ctrl-C to stop)."""
     load_dotenv()
     cfg = Config.default()
+    init_tracing(cfg)
     logger.info("Scheduler starting", poll_interval=_POLL_INTERVAL_SECONDS)
     try:
         run_loop(cfg=cfg)
     except KeyboardInterrupt:
         logger.info("Scheduler stopped by user")
+    finally:
+        shutdown_tracing()
 
 
 __all__ = (

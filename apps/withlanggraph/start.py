@@ -29,6 +29,7 @@ from gacore.frontends.qq import (
 )
 from gacore.heartbeat import DEFAULT_INTERVAL_SECONDS, Heartbeat, run_dir
 from gacore.jsonl_logger import get_logger
+from gacore.observability import init_tracing, shutdown_tracing
 from gacore.scheduler import on_scheduler_done, run_loop
 
 logger = get_logger("start")
@@ -80,6 +81,7 @@ async def _main() -> None:
             except asyncio.CancelledError:
                 pass
             heartbeat.stop()
+            shutdown_tracing()
 
 
 def main() -> None:
@@ -94,6 +96,7 @@ def main() -> None:
     _redirect_log()
 
     load_dotenv()
+    init_tracing(Config.default())
     logger.info("Unified launcher starting (QQ Bot + Scheduler)")
     asyncio.run(_main())
 

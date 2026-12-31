@@ -133,6 +133,21 @@
       "match": ["sgcc-power.exe"],
       "notes": "自托管网上国网电费/用电量仪表盘（Go 单二进制）：打开 http://127.0.0.1:8099 短信登录；数据在项目 data/ 目录（config.enc + history.db）",
       "frontend": "http://127.0.0.1:8099/"
+    },
+    {
+      "id": "phoenix",
+      "name": "Arize Phoenix (LLM 可观测性)",
+      "ports": [6006],
+      "cwd": "D:\\AAAmyPrj\\github\\phoenix",
+      "env": {
+        "PHOENIX_WORKING_DIR": "D:\\AAAmyPrj\\github\\phoenix\\data",
+        "PHOENIX_TELEMETRY_ENABLED": "false"
+      },
+      "interpreter": "D:\\AAAmyPrj\\github\\phoenix\\.venv\\Scripts\\pythonw.exe",
+      "args": ["-m", "phoenix.server.main", "serve", "--host", "127.0.0.1", "--port", "6006"],
+      "match": ["phoenix.server.main", "serve", "--port 6006"],
+      "notes": "本地 LLM 追踪看板（arize-phoenix 19.18）：仅监听 127.0.0.1:6006；数据 SQLite/文件在 D:\\AAAmyPrj\\github\\phoenix\\data。withlanggraph 在 PHOENIX_ENABLED=1 时通过 OTLP HTTP 上报 traces（project=withlanggraph）。首次启动需要几秒加载依赖/迁移数据库",
+      "frontend": "http://127.0.0.1:6006/"
     }
   ]
 }

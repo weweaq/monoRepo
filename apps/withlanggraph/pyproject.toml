@@ -46,6 +46,12 @@ vector = [
     "sentence-transformers>=2.7",
     "onnxruntime>=1.18",
 ]
+# LLM 本地可观测性（Arize Phoenix + OpenInference LangChain 追踪）。默认关闭，
+# 配置 PHOENIX_ENABLED=1 才启用；同步时需显式带 --extra observability，否则 uv 会 prune。
+observability = [
+    "arize-phoenix-otel>=0.17",
+    "openinference-instrumentation-langchain>=0.1",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -121,6 +121,10 @@ class Config:
     huawei_db_path: Path | None = None
     huawei_connector_root: Path | None = None
     huawei_python: Path | None = None
+    # Arize Phoenix 本地可观测性（可选，默认关闭；关闭时不导入任何 OTel 依赖）
+    phoenix_enabled: bool = False
+    phoenix_endpoint: str = "http://127.0.0.1:6006/v1/traces"
+    phoenix_project_name: str = "withlanggraph"
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Config:
@@ -150,6 +154,14 @@ class Config:
             huawei_connector_root=huawei_root,
             huawei_python=_resolve_path(
                 _PROJECT_ROOT, source, "HUAWEI_PYTHON", huawei_root / ".venv" / "Scripts" / "python.exe"
+            ),
+            phoenix_enabled=_parse_bool(source.get("PHOENIX_ENABLED"), False),
+            phoenix_endpoint=(
+                str(source.get("PHOENIX_ENDPOINT") or "").strip()
+                or "http://127.0.0.1:6006/v1/traces"
+            ),
+            phoenix_project_name=(
+                str(source.get("PHOENIX_PROJECT_NAME") or "").strip() or "withlanggraph"
             ),
             max_turns=_parse_max_turns(source.get("DEFAULT_MAX_TURNS", str(_DEFAULT_MAX_TURNS))),
             rollover=RolloverConfig(
