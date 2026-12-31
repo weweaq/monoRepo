@@ -1655,10 +1655,12 @@ Style Block 与 Self memory 且顺序正确、非 owner 两者皆无、owner 闲
 ### 9.4 主动推送（openid 落库 + qq_push）
 
 - 落库：`frontends/qq.py:_record_known_user()` —— 每次收到消息把用户 openid 写入 `data/qq_known_users.json`（`first_seen`/`last_seen`，损坏自动降级重建，失败仅告警不阻塞消息处理）。
-- 推送：`gacore/langTrack/qq_push.py`（独立进程，`python -m gacore.langTrack.qq_push`，需 `PYTHONPATH=src`），读取 `data/qq_known_users.json` 后经 botpy `post_c2c_message` 主动推送。支持 `--to <openid>` 指定用户、`--show` 列出已知用户、`--sandbox` 切换沙箱域名。
+- 推送：`gacore/langTrack/qq_push.py`（独立进程，`python -m gacore.langTrack.qq_push`，需 `PYTHONPATH=src`），读取 `data/qq_known_users.json` 后经 botpy `post_c2c_message` 主动推送。支持 `--to <openid>` 指定用户、`--show` 列出已知用户与已配置群、`--sandbox` 切换沙箱域名。
+- 群主动推送：`config/qq_groups.json` 维护 QQ 群号到 `group_openid` 的可读映射（当前配置 `691127986 -> 0CA02B0C9C5F98BB4284ED7FD468418B`）；`send_group` 调 botpy `post_group_message`（不带 `msg_id`，即主动群消息），CLI 用 `--group <群号或 group_openid>`。群主需在机器人资料卡打开「机器人主动在群聊内发言」，否则平台拒绝（实测群号 691127986 已开启并成功返回 message id）。
 - **实现要点（实测踩坑）**：推送必须用 botpy 的 `BotHttp + BotAPI` 纯 REST（`http.login(Token(appid, secret))` → `api.post_c2c_message`），**不要用 `Client`**——`Client.start()` 会永久阻塞在 websocket 会话循环（`_pool_init` 的 `while not self._closed: await coroutine`），且 `Client.close()` 不关 ws，一键推送进程会假死、消息根本发不出去。修复后脚本数秒内干净退出（2026-08-22 实测）。
 - 实测验证（2026-08-22）：平台返回真实 message id（`ROBOT1.0_…`），船长 QQ 两条主动推送均送达。
-- **agent 工具**：`gacore/tools/qq_tools.py:qq_push`（`@tool`，schema=message/to）——复用 `langTrack/qq_push.py:send_c2c`（CLI 与工具共用同一发送实现）；botpy 异步调用经模块级单 worker 线程桥（`asyncio.run` in thread，90s 超时），QQ 前端 asyncio 环境下安全调用；`to` 缺省=全部已知用户（主人）；返回 TypedDict（`sent{ok,to,failures,ids}` / `error`），不抛异常。注册于 `tools/__init__.py`（TOOL_NAMES/_TOOLS，工具总数 26）；测试 `tests/test_tools_qq_push.py` 8 条（2026-08-22 真实发送冒烟通过）。
+- **agent 工具**：`gacore/tools/qq_tools.py:qq_push`（`@tool`，schema=message/to/group）——复用 `langTrack/qq_push.py:send_c2c` / `send_group`（CLI 与工具共用同一发送实现）；botpy 异步调用经模块级单 worker 线程桥（`asyncio.run` in thread，90s 超时），QQ 前端 asyncio 环境下安全调用；`to` 缺省=全部已知用户（主人）；`group` 走已配置群的主动消息；目标锁定 `pin_recipients(openids, groups)` 同时约束私聊与群目标；返回 TypedDict（`sent{ok,to,failures,ids}` / `error`），不抛异常。注册于 `tools/__init__.py`（TOOL_NAMES/_TOOLS）；测试 `tests/test_tools_qq_push.py` 11 条。
+- **群聊主动任务**：`config/schedule.json` 的 `group-chat`（`type=proactive`, `target=group`, `every 2h`, 窗口 `09:00-22:00`）走 `proactive.py:_run_group_proactive_job`：目标群取自 `config/proactive.json:target.groups`，沿用 Job Guard（频次/静默/最小间隔）、单次 `qq_push` 落盘回执与 `proactive_state.json` 的 `g_<group_openid>` 记账；prompt 只带最近群聊并要求不泄露私聊隐私，群主动消息成功写入 `qq_chat_log.jsonl`（`direction=bot`）供后续群聊上下文参考；测试 `tests/test_proactive_group.py`。
 - 前置条件与策略：botpy 沙箱模式主动推送要求接收方 openid 已在 QQ 开放平台沙箱名单；**2025-04 起官方公告不再支持「主动消息推送」**（能力收敛），实测仍送达但属灰色地带；最稳路径是用户消息后 5 分钟内的被动回复（带 `msg_id`）。
 
 

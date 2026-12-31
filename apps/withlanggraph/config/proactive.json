@@ -2,7 +2,8 @@
   "enabled": true,
   "target": {
     "channel": "c2c",
-    "users": []
+    "users": [],
+    "groups": ["691127986"]
   },
   "guard": {
     "idle_hours": 24,

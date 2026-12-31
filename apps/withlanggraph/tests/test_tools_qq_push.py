@@ -28,11 +28,11 @@ def test_registered_in_tool_names():
     assert "qq_push" in names
 
 
-def test_args_schema_exposes_only_message_and_to():
-    """LLM 可见参数只有 message/to；注入 seam（_send_factory）必须被排除。"""
+def test_args_schema_exposes_only_message_to_and_group():
+    """LLM 可见参数只有 message/to/group；注入 seam（_send_factory）必须被排除。"""
     schema = qq_push.get_input_schema().model_json_schema()
     props = set(schema.get("properties", {}).keys())
-    assert props == {"message", "to"}
+    assert props == {"message", "to", "group"}
     assert "message" in schema.get("required", [])
 
 
@@ -172,3 +172,77 @@ def test_push_short_message_not_truncated(monkeypatch):
     result = qq_push.invoke({"message": "短消息"})
     assert result["status"] == "sent"
     assert "truncated" not in result
+
+
+def test_group_push_resolves_number_and_sends(monkeypatch):
+    """group 传群号：解析为 group_openid 并走群发送通道。"""
+    import gacore.langTrack.qq_push as qq_push_mod
+
+    monkeypatch.setattr(
+        qq_push_mod,
+        "load_known_groups",
+        lambda: {"691127986": {"group_openid": "GROUP_OPENID_A", "alias": "测试群"}},
+    )
+    captured: dict = {}
+
+    def fake_group_send(content, targets, sandbox):
+        captured["content"] = content
+        captured["targets"] = targets
+        return {"ok": 1, "failures": [], "errors": {}, "ids": {"GROUP_OPENID_A": "g-1"}}
+
+    monkeypatch.setattr(qq_tools_mod, "_default_group_send", fake_group_send)
+    result = qq_push.invoke({"message": "群里冒个泡", "group": "691127986"})
+    assert result["status"] == "sent"
+    assert result["to"] == ["GROUP_OPENID_A"]
+    assert result["ids"] == {"GROUP_OPENID_A": "g-1"}
+    assert captured == {"content": "群里冒个泡", "targets": ["GROUP_OPENID_A"]}
+
+
+def test_group_push_unknown_group_returns_error(monkeypatch):
+    """未配置的群号：拒绝发送并返回 unknown_group。"""
+    import gacore.langTrack.qq_push as qq_push_mod
+
+    monkeypatch.setattr(qq_push_mod, "load_known_groups", lambda: {})
+    called = False
+
+    def fake_group_send(content, targets, sandbox):
+        nonlocal called
+        called = True
+        return {"ok": 1, "failures": [], "errors": {}, "ids": {"x": "1"}}
+
+    monkeypatch.setattr(qq_tools_mod, "_default_group_send", fake_group_send)
+    result = qq_push.invoke({"message": "hi", "group": "999999"})
+    assert result["error"] == "unknown_group"
+    assert called is False
+
+
+def test_group_push_respects_pin(monkeypatch):
+    """主动任务的群目标锁定：不允许推送到未锁定的群。"""
+    import gacore.langTrack.qq_push as qq_push_mod
+    from gacore.tools.qq_tools import pin_recipients
+
+    monkeypatch.setattr(
+        qq_push_mod,
+        "load_known_groups",
+        lambda: {
+            "111": {"group_openid": "GROUP_OPENID_A", "alias": "A"},
+            "222": {"group_openid": "GROUP_OPENID_B", "alias": "B"},
+        },
+    )
+    called = False
+
+    def fake_group_send(content, targets, sandbox):
+        nonlocal called
+        called = True
+        return {"ok": 1, "failures": [], "errors": {}, "ids": {"GROUP_OPENID_B": "g-2"}}
+
+    monkeypatch.setattr(qq_tools_mod, "_default_group_send", fake_group_send)
+    with pin_recipients(groups=["GROUP_OPENID_A"]):
+        result = qq_push.invoke({"message": "hi", "group": "222"})
+    assert result["error"] == "recipient_not_allowed"
+    assert called is False
+
+    with pin_recipients(groups=["GROUP_OPENID_B"]):
+        result = qq_push.invoke({"message": "hi", "group": "222"})
+    assert result["status"] == "sent"
+    assert result["to"] == ["GROUP_OPENID_B"]

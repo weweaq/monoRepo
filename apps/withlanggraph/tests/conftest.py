@@ -145,11 +145,16 @@ def _no_real_qq_egress(monkeypatch: pytest.MonkeyPatch) -> None:
     import gacore.langTrack.qq_push as _qq_push
 
     monkeypatch.setattr(_qq_push, "load_known_users", lambda: {})
+    monkeypatch.setattr(_qq_push, "load_known_groups", lambda: {})
 
     async def _fake_send_c2c(content, targets, is_sandbox):  # noqa: ANN001
         return {"ok": 0, "failures": list(targets), "errors": {}, "ids": {}}
 
+    async def _fake_send_group(content, targets, is_sandbox):  # noqa: ANN001
+        return {"ok": 0, "failures": list(targets), "errors": {}, "ids": {}}
+
     monkeypatch.setattr(_qq_push, "send_c2c", _fake_send_c2c)
+    monkeypatch.setattr(_qq_push, "send_group", _fake_send_group)
 
 
 @pytest.fixture(autouse=True)

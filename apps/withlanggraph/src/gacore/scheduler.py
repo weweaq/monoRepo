@@ -181,6 +181,7 @@ class Job:
     window: str = ""
     cooldown_minutes: int = 0
     scene: str = ""  # proactive scene key (morning/night/idle/...); empty = derive from name
+    target: str = ""  # proactive destination: ""/"c2c" (known users) or "group"
 
 
 @dataclass(slots=True)
@@ -563,6 +564,7 @@ def load_jobs(cfg: Config) -> list[Job]:
                     window=item.get("window", ""),
                     cooldown_minutes=_to_int(item.get("cooldown_minutes", 0)),
                     scene=item.get("scene", ""),
+                    target=str(item.get("target", "") or ""),
                 )
             )
         except (KeyError, TypeError) as e:

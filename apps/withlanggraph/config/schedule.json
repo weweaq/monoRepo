@@ -36,6 +36,18 @@
       "max_turns": 25
     },
     {
+      "name": "group-chat",
+      "schedule": "every 2h",
+      "type": "proactive",
+      "scene": "group",
+      "target": "group",
+      "window": "09:00-22:00",
+      "cooldown_minutes": 120,
+      "prompt": "以韩立的自然口吻，结合最近群聊，在群里随口搭一句话；没有值得开口的内容就放弃本轮。",
+      "enabled": true,
+      "max_turns": 8
+    },
+    {
       "name": "daily-questions",
       "schedule": "08:30",
       "type": "proactive",
