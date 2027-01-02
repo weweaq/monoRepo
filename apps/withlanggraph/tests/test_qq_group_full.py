@@ -14,14 +14,21 @@ def test_full_group_message_mentions_bot_is_normalized():
     assert out["content"] == "看看昨天的电费"
 
 
-def test_full_group_message_without_bot_mention_is_ignored():
+def test_full_group_message_without_bot_mention_is_kept_for_family_gate():
     data = {
         "id": "m2",
         "content": "随便聊聊",
         "mentions": [{"id": "U1", "member_openid": "U1", "is_you": False, "username": "张三"}],
     }
-    assert _full_group_at_message_payload(data) is None
-    assert _full_group_at_message_payload({"id": "m3", "content": "无 mentions"}) is None
+    out = _full_group_at_message_payload(data)
+    assert out is not None
+    assert out["content"] == "随便聊聊"
+    assert out["_bot_mentioned"] is False
+
+    out2 = _full_group_at_message_payload({"id": "m3", "content": "无 mentions"})
+    assert out2 is not None
+    assert out2["_bot_mentioned"] is False
+    assert _full_group_at_message_payload({"id": "m-empty", "content": "", "mentions": []}) is None
 
 
 def test_full_group_message_keeps_other_mentions_as_nickname():

@@ -54,6 +54,8 @@ import asyncio
 
 import hashlib
 
+import io
+
 import json
 
 import os
@@ -119,11 +121,18 @@ from gacore.companion.outreach import match_reply
 from gacore.companion.relationship import refresh_relationship
 from gacore.companion.store import CompanionStore, companion_db_path
 from gacore.companion.summary import minimize_user_message
+from gacore import family_group as family_group_mod
 from gacore.config import Config, load_dotenv
+from gacore.family_group import FamilyGroupManager, GroupMessageRecord
 from gacore.graph import DEFAULT_RECURSION_LIMIT, build_graph
 from gacore.heartbeat import DEFAULT_INTERVAL_SECONDS, Heartbeat, run_dir
 from gacore.llm import get_llm
 from gacore.jsonl_logger import get_logger
+from gacore.multimodal import (
+    content_text,
+    guess_image_suffix,
+    make_user_content,
+)
 from gacore.observability import init_tracing, shutdown_tracing
 from gacore.proactive import (
     is_mute_request,
@@ -222,6 +231,10 @@ _TOOL_TRACE_ENABLED: Final = (os.environ.get("QQ_TOOL_TRACE", "") or "").strip()
 # single QQ user message must not run 20+ full-context tool loops. 12 is enough for
 # multi-step lookups while keeping one turn's cost bounded.
 _CHAT_MAX_TURNS: Final = 12
+_MAX_TURNS_FALLBACK: Final = (
+    "这个问题我查到一半，已经达到本轮工具调用上限，先停在这里。"
+    "你可以让我继续，或者把问题拆小一点再问。"
+)
 _MERGE_WINDOW_SECONDS: Final = 1.2
 # A cancelled turn can leave the checkpoint lock busy; never let that hang the merge loop.
 _CHECKPOINT_TIMEOUT_SECONDS: Final = 3.0
@@ -492,6 +505,145 @@ _IMG_TAG_RE: Final = re.compile(r"<img[^>]+src=[\"']([^\"']+)[\"']", re.IGNORECA
 
 _SUMMARY_TAG_RE: Final = re.compile(r"<summary>.*?</summary>", re.DOTALL)
 
+_IMAGE_MEMORY_DIRNAME: Final = "images"
+_IMAGE_MAX_SIDE: Final = 1568
+_IMAGE_JPEG_QUALITY: Final = 85
+_GROUP_IMAGE_TTL_SECONDS: Final = 600
+_GROUP_IMAGE_MAX_ITEMS: Final = 5
+
+# Short-lived group image cache: image messages without @bot are stored here so a
+# later "@bot 看下群里的图片" can attach the most recent image(s) to that turn.
+_group_image_cache: dict[str, list[dict]] = {}
+
+_IMAGE_REQUEST_RE: Final = re.compile(
+    r"(图片|照片|截图|这张图|那张图|这个图|图里|图中|看图|看一?下.{0,4}图|群里.{0,6}图)"
+)
+_NO_IMAGE_GUIDANCE: Final = (
+    "[系统提示：这条消息没有携带图片附件，也没有找到群内近期图片。"
+    "如果用户在问某张图片，请直接说明没有收到图片，请他把图片和文字一起重新发送；"
+    "不要调用 code_run 或文件搜索工具在磁盘/仓库中寻找图片。]"
+)
+
+
+def _looks_like_image_request(text: str) -> bool:
+    """True when the user's text appears to refer to an image."""
+    return bool(_IMAGE_REQUEST_RE.search(text or ""))
+
+
+def _payload_image_urls(data: dict) -> list[str]:
+    """Extract image URLs from a raw QQ payload dict (attachments + <img> tags)."""
+    urls: list[str] = []
+    for att in data.get("attachments") or []:
+        if not isinstance(att, dict):
+            continue
+        url = att.get("url")
+        if isinstance(url, str) and url:
+            urls.append(url)
+    content = str(data.get("content") or "")
+    urls.extend(m.group(1) for m in _IMG_TAG_RE.finditer(content))
+    return urls
+
+
+def _prune_group_image_cache(now: float | None = None) -> None:
+    current = time.monotonic() if now is None else now
+    cutoff = current - _GROUP_IMAGE_TTL_SECONDS
+    for chat_id in list(_group_image_cache):
+        kept = [item for item in _group_image_cache[chat_id] if item.get("ts", 0.0) >= cutoff]
+        kept = kept[-_GROUP_IMAGE_MAX_ITEMS:]
+        if kept:
+            _group_image_cache[chat_id] = kept
+        else:
+            _group_image_cache.pop(chat_id, None)
+
+
+def _cache_group_image_entries(
+    chat_id: str,
+    entries: list[tuple[str, str]],
+    msg_id: str | None = None,
+) -> None:
+    if not chat_id or not entries:
+        return
+    now = time.monotonic()
+    _prune_group_image_cache(now)
+    bucket = _group_image_cache.setdefault(chat_id, [])
+    for path, mime in entries[-_GROUP_IMAGE_MAX_ITEMS:]:
+        bucket.append({"path": str(path), "mime": mime, "ts": now, "msg_id": msg_id})
+    _group_image_cache[chat_id] = bucket[-_GROUP_IMAGE_MAX_ITEMS:]
+
+
+def _recent_group_images(chat_id: str) -> list[tuple[str, str]]:
+    _prune_group_image_cache()
+    result: list[tuple[str, str]] = []
+    for item in _group_image_cache.get(chat_id) or []:
+        path = str(item.get("path") or "")
+        if path and Path(path).is_file():
+            result.append((path, str(item.get("mime") or "image/jpeg")))
+    return result
+
+
+def _clear_group_image_cache() -> None:
+    """Test helper: drop all cached group images."""
+    _group_image_cache.clear()
+
+
+async def _fetch_image_bytes(url: str) -> tuple[bytes, str] | None:
+    try:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+        content_type = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+        return resp.content, content_type
+    except Exception:  # noqa: BLE001 — image fetch failure degrades gracefully
+        logger.warning(f"QQ image download failed: {url}")
+        return None
+
+
+def _store_image_bytes(raw: bytes, memory_dir: Path, content_type: str = "") -> tuple[str, str] | None:
+    """Persist an incoming image under memory/images/<day>/ and return (path, mime)."""
+    if not raw:
+        return None
+    data = raw
+    mime = content_type if content_type.startswith("image/") else "image/jpeg"
+    suffix = guess_image_suffix(mime)
+    try:
+        from PIL import Image
+
+        with Image.open(io.BytesIO(raw)) as img:
+            if img.mode not in ("RGB", "L"):
+                img = img.convert("RGB")
+            img.thumbnail((_IMAGE_MAX_SIDE, _IMAGE_MAX_SIDE))
+            out = io.BytesIO()
+            img.save(out, format="JPEG", quality=_IMAGE_JPEG_QUALITY, optimize=True)
+            data = out.getvalue()
+            mime = "image/jpeg"
+            suffix = ".jpg"
+    except Exception:  # noqa: BLE001 — keep original bytes when Pillow cannot decode
+        pass
+    day = datetime.now(_TZ_SH).strftime("%Y-%m-%d")
+    dest = memory_dir / _IMAGE_MEMORY_DIRNAME / day / f"qq_{uuid.uuid4().hex[:12]}{suffix}"
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+    except OSError as exc:
+        logger.warning("QQ image persist failed", error_type=type(exc).__name__, stack_trace=str(exc))
+        return None
+    return str(dest.resolve()), mime
+
+
+async def _download_images_to_memory(
+    urls: list[str], memory_dir: Path
+) -> list[tuple[str, str]]:
+    """Download URLs sequentially, resize/persist them, return [(path, mime)]."""
+    entries: list[tuple[str, str]] = []
+    for url in urls:
+        fetched = await _fetch_image_bytes(url)
+        if fetched is None:
+            continue
+        stored = _store_image_bytes(fetched[0], memory_dir, fetched[1])
+        if stored is not None:
+            entries.append(stored)
+    return entries
+
 
 
 
@@ -500,13 +652,19 @@ def _extract_image_urls(data) -> list[str]:
 
     """Extract image URLs from a QQ message: attachments first, then <img> tags in content."""
 
+    if isinstance(data, dict):
+        return _payload_image_urls(data)
+
     urls: list[str] = []
 
     attachments = getattr(data, "attachments", None) or []
 
     for att in attachments:
 
-        url = getattr(att, "url", None)
+        if isinstance(att, dict):
+            url = att.get("url")
+        else:
+            url = getattr(att, "url", None)
 
         if url and isinstance(url, str):
 
@@ -566,16 +724,11 @@ def _build_image_prompt(
 
 ) -> str:
 
-    """Build a structured prompt embedding OCR-extracted text so the AGENT can analyze it.
+    """Build a structured prompt for a multimodal user turn.
 
-
-
-    The image content is handed to the model as recognized text (not as a tool call
-
-    the model must make itself), so the agent always has the content to reason about.
-
+    The original image(s) are attached to the HumanMessage for the model to see; the
+    OCR text below is auxiliary (useful for small print and for later text-only turns).
     When history_path is given, every OCR result is persisted there as JSONL, and the
-
     prompt tells the agent it can look up past images via file_read.
 
     """
@@ -587,6 +740,8 @@ def _build_image_prompt(
     for i, path in enumerate(paths, start=1):
 
         text = ocr_texts.get(path, "")
+        if len(text) > 2000:
+            text = text[:2000] + "…"
 
         blocks.append(f"图片 {i}（{path}）：\n{text if text else '（OCR 未识别到文字）'}")
 
@@ -594,9 +749,8 @@ def _build_image_prompt(
 
     prefix = (
 
-        f"[用户发送了 {n} 张图片，以下是每张图片 OCR 识别出的文字内容。"
-
-        f"请基于识别内容理解图片并分析，直接给出结论，不要复述原始识别文本。]\n{body}"
+        f"[用户发送了 {n} 张图片，原图已随本条消息附上；以下 OCR 文字仅作辅助。"
+        f"请直接观察图片本身并结合用户要求分析，直接给出结论，不要复述原始识别文本。]\n{body}"
 
     )
 
@@ -943,16 +1097,18 @@ _GROUP_MENTION_RE = re.compile(r"<@!?[^>]+>")
 
 
 def _full_group_at_message_payload(data: dict) -> dict | None:
+
     """Normalize a full-mode GROUP_MESSAGE_CREATE payload.
 
-    Full group-message mode (机器人获取群内全部消息) pushes every message through
-    GROUP_MESSAGE_CREATE instead of GROUP_AT_MESSAGE_CREATE.  Only messages that
-    actually mention the bot are handed to the agent; mention tokens are stripped
-    from the text (other members keep an @昵称 form) so command/QA routing works.
+    Full group-message mode pushes every message through GROUP_MESSAGE_CREATE instead
+    of GROUP_AT_MESSAGE_CREATE. Messages that mention the bot are handed to the agent.
+    Image-only messages without a mention are normalized too, marked ``_bot_mentioned``
+    false so the frontend can cache them for a later "@bot 看下群里的图片" turn without
+    replying to the image message itself.
     """
     mentions = data.get("mentions")
     if not isinstance(mentions, list):
-        return None
+        mentions = []
 
     def _is_you(m: object) -> bool:
         if not isinstance(m, dict):
@@ -960,8 +1116,8 @@ def _full_group_at_message_payload(data: dict) -> dict | None:
         val = m.get("is_you")
         return val is True or str(val).lower() == "true"
 
-    if not any(_is_you(m) for m in mentions):
-        return None
+    mentioned = any(_is_you(m) for m in mentions)
+    has_image = bool(_payload_image_urls(data))
 
     by_id = {}
     for m in mentions:
@@ -981,11 +1137,22 @@ def _full_group_at_message_payload(data: dict) -> dict | None:
         return f"@{name}" if name else " "
 
     cleaned = re.sub(r"\s+", " ", _GROUP_MENTION_RE.sub(_replace, str(data.get("content") or ""))).strip()
-    if not cleaned:
+    if not cleaned and not has_image:
         return None
     out = dict(data)
     out["content"] = cleaned
+    out["_bot_mentioned"] = mentioned
     return out
+
+
+class _FullGroupMessage(GroupMessage):
+    """GroupMessage subclass with one extra slot for shadow image caching.
+
+    botpy's GroupMessage uses __slots__ (author, group_openid), so setting a new
+    attribute directly on it raises AttributeError and crashes the gateway handler.
+    """
+
+    __slots__ = ("_shadow_only",)
 
 
 def _install_group_full_message_parser() -> None:
@@ -999,7 +1166,8 @@ def _install_group_full_message_parser() -> None:
         normalized = _full_group_at_message_payload(payload.get("d") or {})
         if normalized is None:
             return
-        message = GroupMessage(self.api, payload.get("id", None), normalized)
+        message = _FullGroupMessage(self.api, payload.get("id", None), normalized)
+        message._shadow_only = not bool(normalized.get("_bot_mentioned", True))
         self._dispatch("group_message_create", message)
 
     ConnectionState.parse_group_message_create = parse_group_message_create
@@ -1044,13 +1212,25 @@ def _make_bot_class(app: QQApp):
 
         async def on_group_at_message_create(self, message: GroupMessage) -> None:
 
+            chat_id = str(getattr(message, "group_openid", "") or "")
+            if chat_id and app._family_group_active(chat_id):
+                app._cancel_family_gate(chat_id)
             await app.on_message(message, is_group=True)
 
 
 
         async def on_group_message_create(self, message: GroupMessage) -> None:
 
-            await app.on_message(message, is_group=True)
+            is_shadow = getattr(message, "_shadow_only", False) is True
+            chat_id = str(getattr(message, "group_openid", "") or "")
+            if not is_shadow:
+                if chat_id and app._family_group_active(chat_id):
+                    app._cancel_family_gate(chat_id)
+                await app.on_message(message, is_group=True)
+                return
+            if _extract_image_urls(message):
+                asyncio.create_task(app._cache_group_image_message(message))
+            await app._handle_family_group_shadow(message)
 
 
 
@@ -1173,6 +1353,12 @@ class QQApp:
         # from the same user can't race on _feedback_sessions.
         self._feedback_locks: dict[str, "asyncio.Lock"] = {}
 
+        # Family-group ambient participation: rolling buffer, cheap social gate and
+        # per-group caps. Only configured family groups are touched.
+        self._family_group = FamilyGroupManager()
+        self._family_gate_tasks: dict[str, asyncio.Task] = {}
+        self._family_gate_generation: dict[str, int] = {}
+
 
 
     # --------------------------------------------------------------- sending
@@ -1262,6 +1448,15 @@ class QQApp:
         )
         if confirmed_text:
             _persist_chat_log(Config.default().memory_dir, chat_id, "", "bot", confirmed_text)
+            if is_group and self._family_group_active(chat_id):
+                provider_ids = [
+                    segment.provider_message_id
+                    for segment in receipt.segments
+                    if segment.confirmed and segment.provider_message_id
+                ]
+                self._family_group.record_bot(
+                    chat_id, confirmed_text, message_ids=provider_ids
+                )
         return receipt
 
     def _cancel_pending_delivery(self, chat_id: str) -> None:
@@ -1572,6 +1767,11 @@ class QQApp:
             # Record the user's openid so qq_push.py can reach them proactively.
 
             _record_known_user(user_id)
+            if is_group and self._family_group_active(chat_id):
+                mentioned = getattr(data, "_shadow_only", False) is not True
+                self._record_family_message(data, mentioned=mentioned)
+                if await self._maybe_handle_family_control(data, mentioned=mentioned):
+                    return
             # Legacy per-user memory paths are owner C2C only: group members and
             # non-owners must never feed activity/emotion state, cross-day rollover,
             # long-term memory or QA capture.
@@ -1601,6 +1801,8 @@ class QQApp:
 
             if image_urls:
 
+                _persist_chat_log(Config.default().memory_dir, chat_id, user_id, "user", content or "[图片]")
+
                 asyncio.create_task(
 
                     self._handle_images_v2(chat_id, user_id, image_urls, content, msg_id=msg_id, is_group=is_group)
@@ -1614,6 +1816,33 @@ class QQApp:
             if not content:
 
                 return
+
+
+
+            # Group image follow-up: an image without @bot was cached moments ago; attach
+            # the recent group image(s) to this @bot text turn instead of replying to the
+            # image message separately.
+            if is_group and _looks_like_image_request(content):
+                cached_images = _recent_group_images(chat_id)
+                if cached_images:
+                    logger.info(
+                        "QQ group image attached from cache",
+                        group_id=chat_id,
+                        count=len(cached_images),
+                    )
+                    _persist_chat_log(Config.default().memory_dir, chat_id, user_id, "user", content)
+                    asyncio.create_task(
+                        self._handle_images_v2(
+                            chat_id,
+                            user_id,
+                            [],
+                            content,
+                            msg_id=msg_id,
+                            is_group=True,
+                            existing_paths=cached_images,
+                        )
+                    )
+                    return
 
 
 
@@ -1743,14 +1972,20 @@ class QQApp:
                 )
                 return
 
+            # Image mention without any available image (no attachment, no cached group
+            # image): keep the model from searching the filesystem; guide it to ask for
+            # the image instead.
+            image_request = _looks_like_image_request(content)
+            turn_text = f"{content}\n\n{_NO_IMAGE_GUIDANCE}" if image_request else content
+
             # Fast-reply gate: filler-length casual words take the same agent path with
             # vector recall skipped (state.fast_reply); tools stay bound so any turn the
             # model decides needs a tool still executes. Fail-open.
-            fast = fast_reply_detect(content)
+            fast = fast_reply_detect(content) and not image_request
 
             # 4) Normal agent turn — buffered so a burst merges into one run.
 
-            self._enqueue_agent_turn(chat_id, content, user_id, msg_id=msg_id, is_group=is_group, fast=fast)
+            self._enqueue_agent_turn(chat_id, turn_text, user_id, msg_id=msg_id, is_group=is_group, fast=fast)
 
 
 
@@ -2330,6 +2565,222 @@ class QQApp:
 
 
 
+    # --------------------------------------------------- family group gate
+
+    def _family_group_active(self, chat_id: str) -> bool:
+        settings = self._family_group.settings
+        return bool(settings.enabled and family_group_mod.is_family_group(chat_id))
+
+    def _record_family_message(
+        self, message, *, mentioned: bool
+    ) -> GroupMessageRecord | None:
+        """Add one inbound family-group message to the rolling buffer (deduped by id)."""
+        chat_id = str(getattr(message, "group_openid", "") or "")
+        if not chat_id or not self._family_group_active(chat_id):
+            return None
+        author = getattr(message, "author", None)
+        if getattr(author, "bot", False) is True:
+            return None
+        speaker_id = str(
+            getattr(author, "member_openid", "")
+            or getattr(author, "id", "")
+            or getattr(author, "user_openid", "")
+            or ""
+        )
+        content = str(getattr(message, "content", "") or "").strip()
+        urls = _extract_image_urls(message)
+        has_image = bool(urls)
+        if not content and not has_image:
+            return None
+        text = content
+        if has_image:
+            text = f"{text} [图片]" if text else "[图片]"
+        return self._family_group.record_human(
+            chat_id,
+            msg_id=getattr(message, "id", None),
+            speaker_id=speaker_id,
+            text=text,
+            has_image=has_image,
+            mentioned_bot=mentioned,
+            is_image_only=has_image and not content,
+        )
+
+    def _cancel_family_gate(self, chat_id: str) -> None:
+        self._family_gate_generation[chat_id] = self._family_gate_generation.get(chat_id, 0) + 1
+        task = self._family_gate_tasks.pop(chat_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _message_references_bot(self, message, chat_id: str) -> bool:
+        reference = getattr(message, "message_reference", None)
+        referenced_id = getattr(reference, "message_id", None) if reference is not None else None
+        return self._family_group.is_reply_to_bot(chat_id, referenced_id)
+
+    async def _maybe_handle_family_control(
+        self, message, *, mentioned: bool
+    ) -> bool:
+        """Handle natural-language mute/unmute targeted at 韩立 without an LLM call."""
+        chat_id = str(getattr(message, "group_openid", "") or "")
+        if not chat_id or not self._family_group_active(chat_id):
+            return False
+        content = str(getattr(message, "content", "") or "").strip()
+        settings = self._family_group.settings
+        addressed = bool(
+            mentioned
+            or family_group_mod.is_bot_addressed(content, settings.aliases)
+            or self._message_references_bot(message, chat_id)
+        )
+        action = family_group_mod.detect_social_control(
+            content, settings.aliases, addressed=addressed
+        )
+        if action is None:
+            return False
+        if action == "mute":
+            self._family_group.mute(chat_id)
+            self._cancel_family_gate(chat_id)
+            await self.send_text(
+                chat_id,
+                "好，我先安静一会儿，需要时再叫我。",
+                msg_id=getattr(message, "id", None),
+                is_group=True,
+            )
+            logger.info("family group control", group_id=chat_id, action="mute")
+            return True
+        was_muted = self._family_group.is_muted(chat_id)
+        if not was_muted:
+            return False
+        self._family_group.unmute(chat_id)
+        await self.send_text(
+            chat_id,
+            "好，我出来了。",
+            msg_id=getattr(message, "id", None),
+            is_group=True,
+        )
+        logger.info("family group control", group_id=chat_id, action="unmute")
+        return True
+
+    async def _handle_family_group_shadow(self, message) -> None:
+        """Handle a non-mentioned family-group message from full-mode dispatch."""
+        try:
+            chat_id = str(getattr(message, "group_openid", "") or "")
+            if not chat_id or not self._family_group_active(chat_id):
+                return
+            record = self._record_family_message(message, mentioned=False)
+            if record is None:
+                return
+            # Any newer human message supersedes a pending gate check (debounce).
+            self._cancel_family_gate(chat_id)
+            if await self._maybe_handle_family_control(message, mentioned=False):
+                return
+            content = str(getattr(message, "content", "") or "").strip()
+            addressed = bool(
+                family_group_mod.is_bot_addressed(content, self._family_group.settings.aliases)
+                or self._message_references_bot(message, chat_id)
+            )
+            if addressed:
+                await self.on_message(message, is_group=True)
+                return
+            if record.is_image_only:
+                return
+            if not self._family_group.is_interjection_candidate(chat_id, record):
+                return
+            self._schedule_family_gate(chat_id, message, record)
+        except Exception:  # noqa: BLE001 — passive routing must never crash the gateway
+            logger.warning(
+                "QQ family group routing failed",
+                stack_trace=traceback.format_exc(),
+            )
+
+    def _schedule_family_gate(
+        self, chat_id: str, message, record: GroupMessageRecord
+    ) -> None:
+        self._family_gate_generation[chat_id] = self._family_gate_generation.get(chat_id, 0) + 1
+        generation = self._family_gate_generation[chat_id]
+        old = self._family_gate_tasks.pop(chat_id, None)
+        if old is not None and not old.done():
+            old.cancel()
+        self._family_gate_tasks[chat_id] = asyncio.create_task(
+            self._run_family_gate(chat_id, generation, message, record)
+        )
+
+    async def _run_family_gate(
+        self, chat_id: str, generation: int, message, record: GroupMessageRecord
+    ) -> None:
+        try:
+            settings = self._family_group.settings
+            if settings.debounce_s > 0:
+                await asyncio.sleep(settings.debounce_s)
+            if self._family_gate_generation.get(chat_id) != generation:
+                return
+            if not self._family_group_active(chat_id):
+                return
+            allowed, cap_reason = self._family_group.can_interject(chat_id)
+            if not allowed:
+                logger.debug(
+                    "family gate skipped",
+                    group_id=chat_id,
+                    reason=cap_reason,
+                    msg_id=record.msg_id,
+                )
+                return
+            started = time.monotonic()
+            speak, reason = await self._family_group.evaluate_gate(chat_id, record)
+            logger.info(
+                "family gate decision",
+                group_id=chat_id,
+                action="SPEAK" if speak else "SILENT",
+                reason=reason,
+                latency_ms=round((time.monotonic() - started) * 1000, 1),
+                msg_id=record.msg_id,
+            )
+            if self._family_gate_generation.get(chat_id) != generation:
+                return
+            if not speak:
+                return
+            allowed, cap_reason = self._family_group.can_interject(chat_id)
+            if not allowed:
+                logger.info(
+                    "family gate speak dropped by cap",
+                    group_id=chat_id,
+                    reason=cap_reason,
+                    msg_id=record.msg_id,
+                )
+                return
+            self._family_group.record_interjection(chat_id)
+            current = asyncio.current_task()
+            if self._family_gate_tasks.get(chat_id) is current:
+                self._family_gate_tasks.pop(chat_id, None)
+            await self.on_message(message, is_group=True)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 — gate failures must stay silent
+            logger.warning(
+                "QQ family gate task failed",
+                group_id=chat_id,
+                stack_trace=traceback.format_exc(),
+            )
+        finally:
+            current = asyncio.current_task()
+            if self._family_gate_tasks.get(chat_id) is current:
+                self._family_gate_tasks.pop(chat_id, None)
+
+    async def _cache_group_image_message(self, message) -> None:
+        """Download and cache an unmentioned group image for a later @bot follow-up."""
+        try:
+            chat_id = str(getattr(message, "group_openid", "") or "")
+            urls = _extract_image_urls(message)
+            if not chat_id or not urls:
+                return
+            entries = await _download_images_to_memory(urls, Config.default().memory_dir)
+            if not entries:
+                return
+            _cache_group_image_entries(chat_id, entries, getattr(message, "id", None))
+            logger.info("QQ group image cached", group_id=chat_id, count=len(entries))
+        except Exception:  # noqa: BLE001 — cache must never block message handling
+            logger.warning("QQ group image cache failed", stack_trace=traceback.format_exc())
+
+
+
     async def _handle_images_v2(
 
         self,
@@ -2348,47 +2799,27 @@ class QQApp:
 
         is_group: bool,
 
+        existing_paths: list[tuple[str, str]] | None = None,
+
     ) -> None:
 
-        """Download images and route to either a paused graph (Command(update)) or a fresh one.
+        """Download/cache images and route to a paused graph or a fresh multimodal turn.
 
-
-
-        When a graph is already paused at wait_for_text, images are injected via
-
-        Command(update={"pending_images": [...], "messages": [...]}) so the
-
-        classify_message node picks up the new paths and wait_for_text re-interrupts.
-
-        When no graph is running, a fresh graph is started with [IMAGE:path] markers
-
-        in the HumanMessage — classify_message routes to wait_for_text if text is
-
-        absent, or directly to process if text accompanied the first image.
-
+        Paused graph: images are injected via Command(update=...) as legacy [IMAGE:path]
+        markers. Fresh turn: OCR runs as auxiliary text and the original images are
+        attached to a multimodal HumanMessage via ``_run_agent(images=...)``.
         """
 
-        # Download images to temp/
-
-        os.makedirs("temp", exist_ok=True)
-
-        paths: list[str] = []
-
-        ts = int(time.time())
-
-        for i, url in enumerate(image_urls):
-
-            dest = os.path.abspath(f"temp/qq_img_{user_id}_{i}_{ts}.jpg")
-
-            if await _download_image(url, dest):
-
-                paths.append(dest)
-
-
-
+        entries: list[tuple[str, str]] = list(existing_paths or [])
+        if not entries:
+            entries = await _download_images_to_memory(image_urls, Config.default().memory_dir)
+        paths = [path for path, _mime in entries]
         if not paths:
-
+            if image_urls:
+                await self.send_text(chat_id, "图片处理失败，请重试", msg_id=msg_id, is_group=is_group)
             return
+        if is_group:
+            _cache_group_image_entries(chat_id, entries, msg_id)
 
 
 
@@ -2464,13 +2895,30 @@ class QQApp:
 
         _persist_ocr_history(Config.default().memory_dir, paths, ocr_texts)
 
-        asyncio.create_task(self._run_agent(chat_id, prompt, user_id, msg_id=msg_id, is_group=is_group))
+        asyncio.create_task(
+            self._run_agent(
+                chat_id,
+                prompt,
+                user_id,
+                msg_id=msg_id,
+                is_group=is_group,
+                images=entries,
+            )
+        )
 
 
 
     async def _run_agent(
 
-        self, chat_id: str, text: str, user_id: str, *, msg_id: str | None, is_group: bool, fast: bool = False
+        self,
+        chat_id: str,
+        text: str,
+        user_id: str,
+        *,
+        msg_id: str | None,
+        is_group: bool,
+        fast: bool = False,
+        images: list[tuple[str, str]] | None = None,
 
     ) -> None:
 
@@ -2498,13 +2946,25 @@ class QQApp:
             if actor_id:
                 companion_context = {"actor_id": actor_id, "principal_id": "owner"}
 
+        user_input = make_user_content(
+            _with_message_timestamp(text), [path for path, _mime in images]
+        ) if images else _with_message_timestamp(text)
+        family_context = None
+        if is_group and self._family_group_active(chat_id):
+            recent = self._family_group.format_context(
+                chat_id,
+                limit=self._family_group.settings.recent_for_context,
+                exclude_msg_id=msg_id,
+            )
+            family_context = recent or None
         state = new_state(
-            _with_message_timestamp(text),
+            user_input,
             Config.default(),
             active_card=current_card,
             companion_context=companion_context,
             fast_reply=fast,
             memory_scope="owner" if memory_owner else "guest",
+            family_context=family_context,
         )  # 进入图前贴上当前真实时间
         # Interactive chat runs shorter than scheduled jobs: cap one user turn's
         # model/tool loop so a single question cannot trigger 20+ full-context calls.
@@ -2687,7 +3147,7 @@ class QQApp:
         messages = (getattr(state, "values", None) or {}).get("messages") or []
         for message in reversed(messages):
             if isinstance(message, HumanMessage):
-                return text in str(message.content)
+                return text in content_text(message.content)
         return False
 
     async def _resume_agent(
@@ -2742,6 +3202,7 @@ class QQApp:
         graph = self.graph
 
         reply_parts: list[str] = []
+        exit_reason: str | None = None
 
         # Companion turns never show tool traces, even with QQ_TOOL_TRACE=1: the owner
         # only wants the character's own words in that chat.
@@ -2848,6 +3309,9 @@ class QQApp:
 
                             continue
 
+                        if update.get("exit_reason"):
+                            exit_reason = str(update.get("exit_reason"))
+
                         for message in update.get("messages", []):
 
                             mid = getattr(message, "id", None)
@@ -2947,6 +3411,19 @@ class QQApp:
                             await self._record_companion_sent(
                                 user_id, msg_id, receipts, batch.logical_turn_id
                             )
+
+                elif exit_reason == "MAX_TURNS_EXCEEDED":
+                    logger.warning(
+                        "QQ agent hit max_turns without a reply",
+                        user_id=user_id,
+                        group_id=chat_id if is_group else None,
+                    )
+                    await self.send_text(
+                        chat_id,
+                        _MAX_TURNS_FALLBACK,
+                        msg_id=msg_id,
+                        is_group=is_group,
+                    )
 
 
 

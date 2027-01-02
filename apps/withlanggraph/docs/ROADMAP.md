@@ -85,6 +85,8 @@ langTrack 数据链路服务端：`/ingest` 接收 + ETL 加工 + 报告 + dashb
 - [x] gacore DeepSeek 余额查询工具 `deepseek_balance`（2026-12-30，见下方执行记录）
 - [x] 上下文 token 成本治理阶段一/二：轮内 prompt 冻结、工具输出预算、12 轮上限、thread 隔离、静态/动态 prompt 拆分、token 水位确定性压缩（2026-12-31，见下方执行记录）
 - [x] Arize Phoenix 本地 LLM 可观测性接入：`observability.py`、可选 extra、dev-console 服务与文档（2026-12-31，见下方执行记录）
+- [x] QQ 多模态图片理解与群图片短期缓存（2026-12-31，见下方执行记录）
+- [x] 家庭群免 @ 旁听与 opencode 轻量社交判断（2027-01-01，见下方执行记录）
 
 ---
 
@@ -6678,3 +6680,44 @@ stub 消除，另把自己写的 600 条事件窗口用例缩到 20 条。
 **偏差说明**：`gacore` 因成本原因仍保持停止，未重启；本次未触发真实聊天模型调用（仅一次最小布局探针）；压缩系数与 14k 基线为粗估，后续按 `logs/llm_calls` usage 校准；重型工具结构化 compact、checkpoint 归档与可选 LLM 摘要留作后续项。
 
 **待办更新**：完成上下文 token 阶段一/二、DeepSeek 动态 system 兼容性验证、Phoenix 接入；新增后续优化：重型工具结构化 compact、checkpoint 治理、水位参数按真实 usage 校准、ContextEditing/Summarization 兜底。
+
+## 2026-12-31 · QQ 多模态图片理解与群图片短期缓存
+
+**背景**：群内先发图、再 @韩立「看下群里的图片」时，全量群消息解析只放行 @机器人 的消息，未 @ 的图片被丢弃；同时旧图片链路只做 OCR 文本拼 prompt，模型看不到原图，且模型无图时会满盘调用 `code_run` 搜索，最终触发 12 轮上限静默结束。
+
+**已完成**：
+- 新增 `src/gacore/multimodal.py`：state/checkpoint 只保存 `image_path` 本地图片块；`render_messages_for_model` 仅把最新一条 `HumanMessage` 转为 OpenAI `image_url` data URI，旧轮图片降级为文本占位；`content_text` 供 RAG、摘要、prompt key、LLM 日志使用，绝不输出 base64。
+- `frontends/qq.py`：
+  - 群全量解析允许未 @ 的纯图片消息进入影子缓存（`_shadow_only`），不触发回复；群级短期缓存 TTL 600 秒、最多 5 张；@消息文本引用图片时自动挂载最近群图。
+  - 图片保存到 `memory/images/<date>/qq_*.jpg`，最长边 1568、JPEG quality 85；`_build_image_prompt` 保留 OCR 作为辅助并说明原图已随消息附上。
+  - `_run_agent` 支持多模态 `images`；`_with_message_timestamp` 文本块作为 content[0]。
+  - 文本引用图片但无附件/无缓存时注入 `_NO_IMAGE_GUIDANCE`，禁止模型用 `code_run` 在磁盘/仓库搜索图片。
+  - `_stream_agent` 记录 `exit_reason`；达到 `MAX_TURNS_EXCEEDED` 且无回复时发送 `_MAX_TURNS_FALLBACK` 兜底。
+- `middleware.py`、`context.py`、`graph.py`、`state.py` 适配多模态 content：`_last_user_text`、`compact_history_summary`、`_serialize_llm_messages`、`_prompt_turn_key`、`_turn_input_in_checkpoint`、`new_state`。
+- 兼容性实测：`deepseek-flash` 绑定工具 `ping` 后发送 `image_url`（32x32 PNG），返回 `红色`、`TOOL_CALLS=[]`、usage 469 input / 25 output，确认多模态 + tools 组合可用。
+- 测试：新增 `tests/test_qq_multimodal.py` 14 例；全量 `apps/withlanggraph/tests` **2334 passed, 1 warning**；ruff 改动文件全绿。
+- 文档：更新 `docs/langTrack-tech.md` §9.47、`docs/architecture-flow.mmd` §8、本路书。
+
+**待办更新**：QQ 多模态图片 P0 实现完成；运行中的 `gacore` 需重启后加载新代码。后续可补充大图多图配额、图片视觉分析结果持久化到独立 `image_history.jsonl` 及按需回看工具。
+
+## 2027-01-01 · 家庭群免 @ 旁听与轻量社交判断
+
+**背景**：家庭群只有主人、对象和韩立三人。需求不是普通群机器人，而是让韩立作为家庭成员持续旁听、在双方讨论事情时偶尔自然插嘴；同时要避免逐条调用完整 agent 的成本和刷屏。用户确认社交判断使用本地 `opencode` 免费模型，主聊天仍保持 DeepSeek。
+
+**已完成**：
+- 新增 `src/gacore/family_group.py`：家庭群滚动缓冲（默认 20 条 / 30 分钟）、发言人标签、别名识别、候选规则（活跃窗口/双人讨论/问句/看图请求）、`SPEAK|SILENT` 解析、冷却与小时/日配额、gate 熔断器；默认 `FAMILY_GATE_LLM_PROVIDER=opencode`、模型 `glm-5.3-flash-free`、`variant=low`、`timeout=20s`、`max_retries=0`、`log_requests=False`，失败一律 fail-closed 为 `SILENT`。
+- `frontends/qq.py`：`_full_group_at_message_payload()` 不再丢弃未 @ 的纯文本（保留 `_bot_mentioned` 标记）；`on_group_message_create()` 将未 @ 的家庭群消息交给旁听路由，先写入缓冲，别名/点名直接回复，其他按候选进入 1.5s 防抖 gate；gate `SPEAK` 后复用现有 `on_message` / agent / 多模态链路；机器人发出的文本写入缓冲并刷新冷却；`on_message` 记录所有家庭群消息且不写入主人个人长期记忆（`memory_scope="guest"`）。
+- `state.py` / `context.py` / `middleware.py`：新增 `family_context` 动态上下文块，注入最近群聊记录（排除当前消息），不写入长期记忆，并纳入轮内 prompt 缓存 key。
+- 配置与文档：`.env.example` 增加 `FAMILY_GROUP_*` 与 `FAMILY_GATE_*` 默认项；`docs/ROADMAP.md` 追加本条。
+- 测试：新增 `tests/test_family_group.py`，覆盖别名直答、缓冲去重/过期、候选规则、纯图片不触发 gate、冷却与配额、opencode 环境映射、gate 解析/超时失败熔断、上下文注入、群消息接线；更新 `tests/test_qq_group_full.py` 非 @ 文本保留断言。
+
+**实测验证**：
+- 新增 `tests/test_family_group.py` 14 例，与 `test_qq_group_full.py`、`test_context_budget.py` 联合回归：28 passed。
+- 全量 `pytest tests`：2347 passed、1 failed；失败项为 `test_scheduler_heartbeat.py::test_stop_event_wakes_parked_scheduler_loop` 在 Windows 清理临时目录时偶发 `PermissionError`，单独重跑通过，与本次改动无关（本次最后新增的 1 例已单独通过）。
+- `ruff check` 全部通过。家庭群 gate 单测、真实 `qq_groups.json` 群白名单回落、opencode `/session` 服务可达性已核对；gate 失败/超时/熔断路径单测返回 `SILENT`，不阻塞直接 @/点名回复。
+
+**偏差说明**：`FAMILY_GROUP_OPENIDS` 留空时自动读取 `config/qq_groups.json` 的群 openid；群聊仍使用 `guest` scope，不写主人个人记忆，家庭共享记忆留待后续。opencode 本地免费模型若响应过慢，gate 在超时后静默跳过，不影响直答；运行中的 `gacore` 需重启后生效。
+
+**后续补强（同日）**：增加自然语言静默/恢复（“韩立先安静会儿”/“韩立可以说话了”→ 默认 30 分钟只抑制主动插嘴，不影响 @/点名直答；`FAMILY_GROUP_MUTE_SECONDS` 可调）与回复机器人消息识别（`message_reference.message_id` 命中近期机器人消息即走直答，不经过 gate）；补充 `test_family_group.py` 对应用例，目标测试 23 passed。
+
+**待办更新**：实现家庭群免 @ 旁听、社交判断、自然语言静默与回复机器人识别；后续可按实际体验调整别名、群成员名称、防抖/冷却阈值，并补充 `family` 共享记忆。

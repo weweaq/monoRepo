@@ -59,16 +59,18 @@ class GAState(AgentState[Any], total=False):
     companion_context: CompanionTurnContext | None  # owner C2C only; enables the Self memory block
     memory_scope: str  # "owner" (default) or "guest": guests skip legacy long-term memory writes
     fast_reply: bool  # cheap turn for casual one-liners: skip RAG recall, tools stay bound
+    family_context: str | None  # recent family-group transcript injected only for family group turns
 
 
 def new_state(
-    user_input: str,
+    user_input: str | list[dict[str, Any]],
     cfg: Config,
     active_card: str | None = None,
     target_day: str | None = None,
     companion_context: CompanionTurnContext | None = None,
     fast_reply: bool = False,
     memory_scope: str = "owner",
+    family_context: str | None = None,
 ) -> GAState:
     """Seed a fresh GAState for a new conversation with the user's first message.
 
@@ -98,6 +100,7 @@ def new_state(
         companion_context=companion_context,
         memory_scope=memory_scope,
         fast_reply=fast_reply,
+        family_context=family_context,
         pending_images=[],
         context_summary="",
         context_compacted_through=0,

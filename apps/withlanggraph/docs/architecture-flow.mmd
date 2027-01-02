@@ -355,3 +355,18 @@ flowchart TD
         LSYNC -. "增量同步写入" .-> HWDB
     end
     SC -. "every 4h · life-sync → SYNC_POOL" .-> LSYNC
+
+    %% ⑧ QQ 多模态图片链路（2026-12-31）
+    subgraph IMG["⑧ QQ 多模态图片链路（2026-12-31）"]
+        direction LR
+        GCACHE["群图短期缓存<br/>未@图片先缓存不回复<br/>TTL 10min · 最多 5 张"]
+        IMGDIR[("memory/images/&lt;date&gt;/<br/>Pillow 最长边 1568 · JPEG 85")]
+        MMLIB["multimodal.py<br/>state 只存 image_path 本地块<br/>当前轮→image_url data URI<br/>旧轮→文本占位 · 日志/摘要无 base64"]
+        GUARD["无图引导：不搜磁盘<br/>MAX_TURNS_EXCEEDED→兜底回复"]
+        GCACHE -.-> IMGDIR
+        IMGDIR -.-> MMLIB
+        QQ -. "群图缓存/图片轮" .-> GCACHE
+        QQ -. "多模态 HumanMessage" .-> MMLIB
+        QQ -.-> GUARD
+        MMLIB -. "当前轮图片" .-> MD
+    end

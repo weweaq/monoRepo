@@ -35,6 +35,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import interrupt
 
 from gacore.config import Config
+from gacore.multimodal import content_text
 from gacore.jsonl_logger import get_logger
 from gacore.llm import get_llm
 from gacore.memory_audit import record_audit
@@ -204,8 +205,8 @@ def _last_user_text(messages) -> str:
     if not messages:
         return ""
     for raw in reversed(messages):
-        if isinstance(raw, HumanMessage) and isinstance(raw.content, str):
-            text = _maintenance_text(raw.content)
+        if isinstance(raw, HumanMessage):
+            text = _maintenance_text(content_text(raw.content))
             if text:
                 return text
     return ""

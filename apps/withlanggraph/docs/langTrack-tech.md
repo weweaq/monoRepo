@@ -3738,3 +3738,18 @@ sequenceDiagram
 - 依赖放在 `pyproject.toml` optional extra `observability`（`arize-phoenix-otel>=0.17`、`openinference-instrumentation-langchain>=0.1`），关闭时不导入 OTel；`uv sync` 需显式带 `--extra observability`。
 - dev-console `services.json` 注册 `phoenix` 服务（127.0.0.1:6006，前端按钮），本机安装路径与使用说明见 `docs/tools-usage-guide.md` §5。
 - 验证：`tests/test_observability.py` 覆盖开关/幂等/失败 open/关闭 flush；实测链路初始化 → LangChain 调用 → flush → Phoenix GraphQL 查到项目 `withlanggraph` trace。
+
+## 9.47 QQ 多模态图片理解与群图片短期缓存（2026-12-31）
+
+- **根因**：群全量解析 `_full_group_at_message_payload` 只放行 mention 机器人的消息，先发图（未 @）再 @文字时图片被丢弃；旧 `_handle_images_v2` 只把 OCR 文本塞进 prompt，模型看不到原图；无图时模型恐慌式调用 `code_run` 满盘搜索，撞 12 轮上限后静默结束。
+- **多模态 content 约定**（`src/gacore/multimodal.py`）：state/checkpoint 中图片只用内部块 `{"type":"image_path","path":...,"mime":...}`，不存 base64；`render_messages_for_model` 在下发模型前把**最新一条 HumanMessage** 展开为 OpenAI `image_url` data URI，旧轮图片替换为 `[历史图片已省略: path]`；`content_text` 供 RAG/摘要/prompt key/LLM 日志使用，统一折叠为 `[图片]`，确保日志不落 base64、历史摘要不膨胀。
+- **QQ 接入**（`frontends/qq.py`）：
+  - 群全量解析：未 @ 但含图片的消息归一化并标注 `_bot_mentioned=False`，解析后设 `message._shadow_only=True`，`on_group_message_create` 只异步缓存不回复；@消息（可无文字）正常进入 `on_message`。
+  - 群图短期缓存：`_group_image_cache[group_openid]` 保存 `(path, mime, ts, msg_id)`，TTL 600 秒、最多 5 张；`_handle_images_v2` 下载的 @图片也写入缓存；用户 @文本命中 `_looks_like_image_request` 时挂载最近缓存图片，走图片轮。
+  - 图片持久化：`memory/images/<YYYY-MM-DD>/qq_<id>.jpg`，Pillow 压缩最长边 1568、JPEG quality 85；原图下载失败降级返回错误提示；`ocr_history.jsonl` 继续保存 OCR 辅助文本，`_build_image_prompt` 说明原图已随消息提供、OCR 仅辅助（单图 OCR 截断 2000 字符）。
+  - 多模态消息：`_run_agent(..., images=[(path,mime)])` → `new_state(make_user_content(...))`，content 为 `[text块, image_path块...]`；文本块带 `_with_message_timestamp` 时间戳。
+  - 无图保护：文本命中图片引用但没有附件/缓存时追加 `_NO_IMAGE_GUIDANCE`（禁止 `code_run` 搜磁盘，直接让用户重发图片），并禁用该轮 `fast_reply`。
+  - 轮次兜底：`_stream_agent` 捕获 state `exit_reason`；`MAX_TURNS_EXCEEDED` 且无正文时发送 `_MAX_TURNS_FALLBACK`（不再静默）。
+- **兼容性实测**：`deepseek-flash`（`get_llm(..., bind_tools=True)` 绑定 `ping` 工具）接收 32x32 PNG `image_url`，返回 `红色`、`TOOL_CALLS=[]`、usage 469 input / 25 output；此前无工具探针 226 input / 95 output，确认当前 provider 支持多模态 + 工具绑定。
+- **验证**：新增 `tests/test_qq_multimodal.py` 14 例，覆盖群图解析/缓存 TTL/挂载、多模态渲染仅当前轮、日志/摘要无 base64、`_run_agent` 多模态 state、无图引导、`max_turns` 兜底、`build_graph` 多模态 state 流式集成；全量 `apps/withlanggraph/tests` **2334 passed, 1 warning**。
+- **边界**：群图缓存为进程内短期缓存，重启清空；当前仅最新 HumanMessage 带图，旧轮依赖文本块中的 OCR/提示；`gacore` 运行中需重启加载新代码。

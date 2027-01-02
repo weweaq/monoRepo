@@ -51,6 +51,7 @@ from gacore.context import (
     periodic_hints,
 )
 from gacore.jsonl_logger import get_logger
+from gacore.multimodal import content_text, render_messages_for_model
 from gacore.redact import redact_text
 from gacore.state import GAState
 
@@ -313,7 +314,7 @@ def _serialize_llm_messages(request: ModelRequest[None]) -> list[dict[str, Any]]
         content = sys_msg.content if isinstance(sys_msg.content, str) else str(sys_msg.content or "")
         out.append({"role": "system", "chars": len(content), "content": _cap_llm_log_content(content)})
     for m in request.messages or []:
-        content = m.content if isinstance(m.content, str) else str(m.content or "")
+        content = content_text(m.content)
         entry: dict[str, Any] = {"role": getattr(m, "type", "unknown"), "chars": len(content),
                                  "content": _cap_llm_log_content(content)}
         tool_calls = getattr(m, "tool_calls", None)
@@ -374,8 +375,7 @@ def _build_llm_log_entry(request: ModelRequest[None]) -> dict[str, Any]:
     user_head = ""
     for m in reversed(list(request.messages or [])):
         if getattr(m, "type", "") == "human":
-            c = m.content if isinstance(m.content, str) else str(m.content or "")
-            user_head = c[:80]
+            user_head = content_text(m.content)[:80]
             break
     return {
         "ts": datetime.now(_TZ).isoformat(timespec="seconds"),
@@ -513,7 +513,7 @@ class GAPromptMiddleware(AgentMiddleware[GAState, None, Any]):
             msg = messages[idx]
             if isinstance(msg, HumanMessage):
                 last_idx = idx
-                last_text = msg.content if isinstance(msg.content, str) else str(msg.content or "")
+                last_text = content_text(msg.content)
                 last_id = str(getattr(msg, "id", "") or "")
                 break
         digest = hashlib.sha1(last_text.encode("utf-8", "ignore")).hexdigest()[:16]
@@ -533,6 +533,7 @@ class GAPromptMiddleware(AgentMiddleware[GAState, None, Any]):
         else:
             companion_key = ("", "")
         rollover = str(state.get("rollover_context") or "")
+        family_context = str(state.get("family_context") or "")
         return (
             last_idx,
             last_id,
@@ -545,6 +546,7 @@ class GAPromptMiddleware(AgentMiddleware[GAState, None, Any]):
             companion_key,
             key_info,
             hashlib.sha1(rollover.encode("utf-8", "ignore")).hexdigest()[:12],
+            hashlib.sha1(family_context.encode("utf-8", "ignore")).hexdigest()[:12],
             hints,
         )
 
@@ -582,7 +584,7 @@ class GAPromptMiddleware(AgentMiddleware[GAState, None, Any]):
         cutoff = int(state.get("context_compacted_through") or 0)
         if cutoff < 0 or cutoff > len(messages):
             cutoff = 0
-        visible = messages[cutoff:]
+        visible = render_messages_for_model(messages[cutoff:])
         if not dynamic.strip():
             return visible
         dyn_msg = SystemMessage(content=dynamic)
